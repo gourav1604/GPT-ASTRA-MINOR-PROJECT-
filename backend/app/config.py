@@ -24,7 +24,7 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 480
 
     ADMIN_USERNAME: str = "admin"
-    ADMIN_PASSWORD: str = "Admin@12345"
+    ADMIN_PASSWORD: str = "admin1234@"
     USER_USERNAME: str = "user"
     USER_PASSWORD: str = "User@12345"
 
