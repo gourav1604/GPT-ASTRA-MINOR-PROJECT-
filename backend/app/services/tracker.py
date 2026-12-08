@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import List
 
 import numpy as np
-from ultralytics.trackers.byte_tracker import BYTETracker
+
+from app.config import settings
 
 
 @dataclass
@@ -63,6 +65,11 @@ class BusTracker:
         track_buffer: int = 30,
         match_thresh: float = 0.80,
     ) -> None:
+        cfg_dir = settings.data_path / ".ultralytics"
+        cfg_dir.mkdir(parents=True, exist_ok=True)
+        os.environ["YOLO_CONFIG_DIR"] = str(cfg_dir)
+        from ultralytics.trackers.byte_tracker import BYTETracker
+
         args = SimpleNamespace(
             track_high_thresh=track_high_thresh,
             track_low_thresh=track_low_thresh,

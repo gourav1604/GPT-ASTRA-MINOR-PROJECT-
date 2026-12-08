@@ -11,7 +11,7 @@ export class ApiError extends Error {
   }
 }
 
-const TOKEN_KEY = "campus_bus_jwt_token";
+const TOKEN_KEY = "bus_logger_jwt_token";
 
 export function getStoredToken(): string | null {
   return localStorage.getItem(TOKEN_KEY);
@@ -25,10 +25,7 @@ export function setStoredToken(token: string | null): void {
   }
 }
 
-export async function apiRequest<T>(
-  path: string,
-  options: RequestInit = {}
-): Promise<T> {
+export async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
   const token = getStoredToken();
   const headers = new Headers(options.headers || {});
   if (!(options.body instanceof FormData) && !headers.has("Content-Type")) {
@@ -44,7 +41,7 @@ export async function apiRequest<T>(
   } catch {
     throw new ApiError(
       0,
-      "Unable to reach the backend monitoring API. Check that the FastAPI server is running.",
+      "Unable to reach the backend server. Start FastAPI on port 8000 and retry.",
       true
     );
   }
@@ -59,7 +56,7 @@ export async function apiRequest<T>(
         detail = errBody.detail.map((e: { msg?: string }) => e.msg || "").join("; ");
       }
     } catch {
-      // ignore non-json body
+      // ignore non-json error body
     }
     throw new ApiError(res.status, detail, false);
   }
@@ -70,27 +67,16 @@ export async function apiRequest<T>(
   return (await res.json()) as T;
 }
 
-export async function apiDownloadCsv(path: string, filenameFallback = "bus_events.csv"): Promise<void> {
+export async function fetchAuthorizedFrameBlobUrl(path: string): Promise<string | null> {
   const token = getStoredToken();
   const headers = new Headers();
   if (token) {
     headers.set("Authorization", `Bearer ${token}`);
   }
-  const res = await fetch(path, { headers });
+  const res = await fetch(path, { headers, cache: "no-store" });
   if (!res.ok) {
-    throw new ApiError(res.status, `Export failed (${res.status})`);
+    return null;
   }
   const blob = await res.blob();
-  const disp = res.headers.get("Content-Disposition") || "";
-  const match = disp.match(/filename="?([^"]+)"?/i);
-  const filename = match?.[1] || filenameFallback;
-
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  URL.revokeObjectURL(url);
+  return URL.createObjectURL(blob);
 }

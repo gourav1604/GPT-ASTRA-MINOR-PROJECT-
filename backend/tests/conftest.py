@@ -18,22 +18,20 @@ from app import database as db_module
 from app.config import settings
 from app.database import Base, build_engine, get_db
 from app.main import app
-from app.seed import ensure_bootstrap_users_and_settings
 
 
 @pytest.fixture()
 def test_env(tmp_path: Path, monkeypatch):
-    db_file = tmp_path / "test_bus_monitor.db"
+    db_file = tmp_path / "test_bus_logger.db"
     test_url = f"sqlite:///{db_file.as_posix()}"
 
     data_dir = tmp_path / "data"
     models_dir = tmp_path / "models"
     (data_dir / "uploads").mkdir(parents=True, exist_ok=True)
-    (data_dir / "evidence").mkdir(parents=True, exist_ok=True)
-    (data_dir / "samples").mkdir(parents=True, exist_ok=True)
     models_dir.mkdir(parents=True, exist_ok=True)
 
     monkeypatch.setattr(settings, "APP_ENV", "test")
+    monkeypatch.setattr(settings, "TIMEZONE", "Asia/Kolkata")
     monkeypatch.setattr(settings, "DATABASE_URL", test_url)
     monkeypatch.setattr(settings, "DATA_DIR", str(data_dir))
     monkeypatch.setattr(settings, "MODELS_DIR", str(models_dir))
@@ -46,12 +44,6 @@ def test_env(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(db_module, "SessionLocal", TestSessionLocal)
 
     Base.metadata.create_all(bind=test_engine)
-
-    db = TestSessionLocal()
-    try:
-        ensure_bootstrap_users_and_settings(db)
-    finally:
-        db.close()
 
     def _override_get_db():
         session = TestSessionLocal()
@@ -90,9 +82,9 @@ def _login(client: TestClient, username: str, password: str) -> dict[str, str]:
 
 @pytest.fixture()
 def admin_headers(client: TestClient) -> dict[str, str]:
-    return _login(client, settings.BOOTSTRAP_ADMIN_USERNAME, settings.BOOTSTRAP_ADMIN_PASSWORD)
+    return _login(client, settings.ADMIN_USERNAME, settings.ADMIN_PASSWORD)
 
 
 @pytest.fixture()
-def operator_headers(client: TestClient) -> dict[str, str]:
-    return _login(client, settings.BOOTSTRAP_OPERATOR_USERNAME, settings.BOOTSTRAP_OPERATOR_PASSWORD)
+def user_headers(client: TestClient) -> dict[str, str]:
+    return _login(client, settings.USER_USERNAME, settings.USER_PASSWORD)

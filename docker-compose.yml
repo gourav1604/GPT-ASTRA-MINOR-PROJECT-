@@ -3,7 +3,7 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
-    container_name: campus-bus-backend
+    container_name: bus-logger-backend
     env_file:
       - .env
     environment:
@@ -19,28 +19,9 @@ services:
     build:
       context: ./frontend
       dockerfile: Dockerfile
-    container_name: campus-bus-frontend
+    container_name: bus-logger-frontend
     depends_on:
       - backend
     ports:
       - "8080:80"
     restart: unless-stopped
-
-  # Optional PostgreSQL service for production deployments:
-  # Run with: docker compose --profile postgres up -d
-  postgres:
-    image: postgres:16-alpine
-    container_name: campus-bus-postgres
-    profiles: ["postgres"]
-    environment:
-      POSTGRES_USER: ${POSTGRES_USER:-bus_user}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-bus_pass}
-      POSTGRES_DB: ${POSTGRES_DB:-bus_monitor}
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-    ports:
-      - "5432:5432"
-    restart: unless-stopped
-
-volumes:
-  postgres_data:

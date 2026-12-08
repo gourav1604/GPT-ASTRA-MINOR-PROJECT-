@@ -1,5 +1,5 @@
 import React, { useRef, useState } from "react";
-import type { LiveTrackBox } from "../api/types";
+import type { TrackBox } from "../api/types";
 
 export interface CalibrationValues {
   line_x1: number;
@@ -15,14 +15,8 @@ interface Props {
   calibration: CalibrationValues;
   editable?: boolean;
   onChange?: (next: CalibrationValues) => void;
-  tracks?: LiveTrackBox[];
-  lastCrossing?: {
-    direction: "ENTRY" | "EXIT";
-    track_id: number;
-    bus_code: string;
-    plate: string;
-    frame_number: number;
-  } | null;
+  tracks?: TrackBox[];
+  lastEventText?: string | null;
   emptyLabel?: string;
 }
 
@@ -34,8 +28,8 @@ export const VirtualLineCanvas: React.FC<Props> = ({
   editable = false,
   onChange,
   tracks = [],
-  lastCrossing,
-  emptyLabel = "No camera frame available yet. Upload a video or load the sample clip to preview the gate view.",
+  lastEventText,
+  emptyLabel = "No video frame available yet. Ask an admin to upload a video or set an RTSP stream in Camera Setup.",
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const [dragging, setDragging] = useState<DragTarget>(null);
@@ -58,13 +52,11 @@ export const VirtualLineCanvas: React.FC<Props> = ({
 
   const stopDrag = () => setDragging(null);
 
-  // Compute midpoint & normal arrow toward INSIDE zone for visual clarity
   const midX = (calibration.line_x1 + calibration.line_x2) / 2;
   const midY = (calibration.line_y1 + calibration.line_y2) / 2;
   const dx = calibration.line_x2 - calibration.line_x1;
   const dy = calibration.line_y2 - calibration.line_y1;
   const len = Math.hypot(dx, dy) || 1;
-  // Unit perpendicular vector oriented toward inside_ref
   let nx = -dy / len;
   let ny = dx / len;
   const dot = nx * (calibration.inside_ref_x - midX) + ny * (calibration.inside_ref_y - midY);
@@ -81,7 +73,7 @@ export const VirtualLineCanvas: React.FC<Props> = ({
       {imageUrl ? (
         <img
           src={imageUrl}
-          alt="Campus gate camera view"
+          alt="Gate camera view"
           className="w-full h-full object-fill block"
           draggable={false}
         />
@@ -102,7 +94,7 @@ export const VirtualLineCanvas: React.FC<Props> = ({
         onPointerUp={stopDrag}
         onPointerLeave={stopDrag}
       >
-        {/* Virtual Gate Line */}
+        {/* Gate Line */}
         <line
           x1={calibration.line_x1 * 1000}
           y1={calibration.line_y1 * 625}
@@ -113,7 +105,7 @@ export const VirtualLineCanvas: React.FC<Props> = ({
           strokeDasharray="12 8"
         />
 
-        {/* ENTRY direction arrow pointing from OUTSIDE -> INSIDE */}
+        {/* Entry arrow pointing OUTSIDE -> INSIDE */}
         <line
           x1={(midX - nx * 0.08) * 1000}
           y1={(midY - ny * 0.08) * 625}
@@ -129,9 +121,9 @@ export const VirtualLineCanvas: React.FC<Props> = ({
           fill="#10B981"
         />
 
-        {/* Zone Badges */}
+        {/* Inside Campus Marker */}
         <g transform={`translate(${calibration.inside_ref_x * 1000}, ${calibration.inside_ref_y * 625})`}>
-          <rect x="-78" y="-16" width="156" height="32" rx="8" fill="rgba(16,185,129,0.88)" />
+          <rect x="-78" y="-16" width="156" height="32" rx="8" fill="rgba(16,185,129,0.9)" />
           <text
             x="0"
             y="5"
@@ -180,7 +172,7 @@ export const VirtualLineCanvas: React.FC<Props> = ({
           </text>
         </g>
 
-        {/* Live Bounding Boxes & Temporary Track IDs */}
+        {/* Bus Bounding Boxes */}
         {tracks.map((t) => {
           const rx = t.x1 * 1000;
           const ry = t.y1 * 625;
@@ -198,7 +190,7 @@ export const VirtualLineCanvas: React.FC<Props> = ({
                 strokeWidth="3"
                 rx="4"
               />
-              <rect x={rx} y={Math.max(0, ry - 26)} width="132" height="24" rx="4" fill="#0284C7" />
+              <rect x={rx} y={Math.max(0, ry - 26)} width="128" height="24" rx="4" fill="#0284C7" />
               <text
                 x={rx + 8}
                 y={Math.max(16, ry - 9)}
@@ -207,13 +199,13 @@ export const VirtualLineCanvas: React.FC<Props> = ({
                 fontWeight="700"
                 fontFamily="monospace"
               >
-                Track T-{t.track_id} ({Math.round(t.conf * 100)}%)
+                Bus #{t.track_id} ({Math.round(t.conf * 100)}%)
               </text>
             </g>
           );
         })}
 
-        {/* Editable Line Handles */}
+        {/* Draggable Endpoints */}
         {editable && (
           <>
             <circle
@@ -246,17 +238,9 @@ export const VirtualLineCanvas: React.FC<Props> = ({
         )}
       </svg>
 
-      {lastCrossing && (
-        <div
-          className={`absolute top-3 left-3 px-3 py-1.5 rounded-lg text-xs font-semibold shadow-md border backdrop-blur-sm ${
-            lastCrossing.direction === "ENTRY"
-              ? "bg-emerald-950/90 text-emerald-200 border-emerald-500/60"
-              : "bg-amber-950/90 text-amber-200 border-amber-500/60"
-          }`}
-        >
-          Last Crossing: <span className="font-bold">{lastCrossing.direction}</span> ·{" "}
-          <span className="font-mono">{lastCrossing.bus_code}</span> ({lastCrossing.plate}) · Track T-
-          {lastCrossing.track_id}
+      {lastEventText && (
+        <div className="absolute top-3 left-3 px-3 py-1.5 rounded-lg text-xs font-semibold shadow-md border bg-slate-900/90 text-teal-200 border-teal-500/60 backdrop-blur-sm">
+          {lastEventText}
         </div>
       )}
     </div>

@@ -2,17 +2,17 @@
 fastapi==0.115.6
 uvicorn[standard]==0.34.0
 SQLAlchemy==2.1.1
-alembic==1.14.1
 pydantic==2.13.5
 pydantic-settings==2.7.1
 python-dotenv==1.0.1
 python-multipart==0.0.32
+tzdata==2026.4
 
 # Security & Auth
 PyJWT==2.10.1
 bcrypt==4.2.1
 
-# Computer Vision & OCR
+# Computer Vision
 opencv-python-headless==5.1.0.95
 ultralytics==8.4.160
 lap==0.5.13
@@ -20,11 +20,7 @@ torch==2.14.0
 torchvision==0.29.0
 numpy==2.5.3
 pillow==12.2.0
-easyocr==1.7.2
 
 # Testing
 pytest==8.3.4
 httpx==0.28.1
-
-# Optional PostgreSQL driver (uncomment or install for PostgreSQL production migration)
-# psycopg[binary]==3.2.4

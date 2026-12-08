@@ -9,26 +9,20 @@ venv/
 .coverage
 htmlcov/
 
-# Data & runtime artifacts (generated locally or uploaded by operators)
+# Runtime SQLite database, uploads, and weights
 backend/data/*.db
 backend/data/*.db-shm
 backend/data/*.db-wal
+backend/data/camera_config.json
+backend/data/.ultralytics/
 backend/data/uploads/*
 !backend/data/uploads/.gitkeep
-backend/data/evidence/*
-!backend/data/evidence/.gitkeep
-backend/data/samples/*.mp4
-backend/data/samples/*.manifest.json
 backend/models/*.pt
 !backend/models/.gitkeep
 
 # Frontend
 frontend/node_modules/
 frontend/dist/
-frontend/test-results/
-frontend/playwright-report/
-frontend/blob-report/
-frontend/playwright/.cache/
 *.tsbuildinfo
 
 # Env, Keys & IDE

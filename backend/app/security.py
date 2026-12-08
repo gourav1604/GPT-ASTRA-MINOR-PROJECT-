@@ -9,15 +9,12 @@ import bcrypt
 import jwt
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.database import get_db
-from app.models import User
+from app.schemas import UserOut
 
 
 bearer_scheme = HTTPBearer(auto_error=False)
-
 _CONTROL_CHARS_RE = re.compile(r"[\r\n\x00\t]")
 
 
@@ -33,13 +30,12 @@ def verify_password(plain_password: str, password_hash: str) -> bool:
         return False
 
 
-def create_access_token(user: User, expires_minutes: Optional[int] = None) -> str:
+def create_access_token(username: str, role: str, expires_minutes: Optional[int] = None) -> str:
     expire_delta = timedelta(minutes=expires_minutes or settings.ACCESS_TOKEN_EXPIRE_MINUTES)
     now = datetime.now(timezone.utc)
     payload = {
-        "sub": str(user.id),
-        "username": user.username,
-        "role": user.role,
+        "sub": username,
+        "role": role,
         "iat": int(now.timestamp()),
         "exp": int((now + expire_delta).timestamp()),
     }
@@ -65,8 +61,7 @@ def decode_access_token(token: str) -> dict:
 
 def get_current_user(
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
-    db: Session = Depends(get_db),
-) -> User:
+) -> UserOut:
     if credentials is None or credentials.scheme.lower() != "bearer":
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -75,30 +70,27 @@ def get_current_user(
         )
 
     payload = decode_access_token(credentials.credentials)
-    user_id_raw = payload.get("sub")
-    if not user_id_raw:
+    username = payload.get("sub")
+    role = payload.get("role")
+    if not username or role not in ("admin", "user"):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Malformed auth token.")
-
-    user = db.get(User, int(user_id_raw))
-    if not user or not user.is_active:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="User account is inactive or missing.")
-    return user
+    return UserOut(username=username, role=role)
 
 
-def require_operator_or_admin(current_user: User = Depends(get_current_user)) -> User:
-    if current_user.role not in ("admin", "operator"):
+def require_user_or_admin(current_user: UserOut = Depends(get_current_user)) -> UserOut:
+    if current_user.role not in ("admin", "user"):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Permission denied: operator or administrator role required.",
+            detail="Permission denied: valid role required.",
         )
     return current_user
 
 
-def require_admin(current_user: User = Depends(get_current_user)) -> User:
+def require_admin(current_user: UserOut = Depends(get_current_user)) -> UserOut:
     if current_user.role != "admin":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Permission denied: administrator privileges required for this action.",
+            detail="Permission denied: admin privileges required for this action.",
         )
     return current_user
 
@@ -122,7 +114,7 @@ def validate_rtsp_url(raw_url: str) -> str:
 
 
 def mask_rtsp_url(uri: Optional[str]) -> Optional[str]:
-    """Redact credentials from RTSP URLs or strip absolute host directory paths for UI/logs."""
+    """Redact credentials from RTSP URLs for UI and logs."""
     if not uri:
         return None
     parsed = urlparse(uri)

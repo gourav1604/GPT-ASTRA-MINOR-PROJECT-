@@ -15,25 +15,22 @@ class Base(DeclarativeBase):
 
 def build_engine(database_url: str | None = None) -> Engine:
     url = database_url or settings.DATABASE_URL
-    connect_args = {}
-    if url.startswith("sqlite"):
-        connect_args = {"check_same_thread": False}
+    if not url.startswith("sqlite"):
+        raise ValueError("Only SQLite databases are supported in this simplified logger.")
 
     engine = create_engine(
         url,
-        connect_args=connect_args,
+        connect_args={"check_same_thread": False},
         pool_pre_ping=True,
         future=True,
     )
 
-    if url.startswith("sqlite"):
-        @event.listens_for(engine, "connect")
-        def _set_sqlite_pragma(dbapi_connection, _connection_record):
-            cursor = dbapi_connection.cursor()
-            cursor.execute("PRAGMA foreign_keys=ON")
-            cursor.execute("PRAGMA journal_mode=WAL")
-            cursor.execute("PRAGMA busy_timeout=5000")
-            cursor.close()
+    @event.listens_for(engine, "connect")
+    def _set_sqlite_pragma(dbapi_connection, _connection_record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA busy_timeout=5000")
+        cursor.close()
 
     return engine
 
