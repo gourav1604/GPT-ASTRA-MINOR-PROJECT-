@@ -56,9 +56,10 @@ def test_events_api_listing_date_filter_and_admin_clear(
     finally:
         db.close()
 
-    # Newest first for both user and admin
+    # Newest first for both user and admin (no HTTP caching so Refresh always sees live rows)
     res_all = client.get("/api/events", headers=user_headers)
     assert res_all.status_code == 200
+    assert res_all.headers.get("cache-control") == "no-store"
     rows = res_all.json()
     assert len(rows) == 2
     assert rows[0]["event_type"] == "EXIT"

@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy import desc
 from sqlalchemy.orm import Session
 
@@ -19,10 +19,12 @@ router = APIRouter(prefix="/api/events", tags=["Bus Events"])
 
 @router.get("", response_model=list[BusEventOut])
 def list_events(
+    response: Response,
     date_filter: Optional[date] = Query(default=None, alias="date"),
     _user: UserOut = Depends(require_user_or_admin),
     db: Session = Depends(get_db),
 ) -> list[BusEventOut]:
+    response.headers["Cache-Control"] = "no-store"
     query = db.query(BusEvent)
     if date_filter is not None:
         tz = get_configured_tz()

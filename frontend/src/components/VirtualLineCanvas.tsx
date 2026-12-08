@@ -14,6 +14,7 @@ interface Props {
   imageUrl?: string | null;
   calibration: CalibrationValues;
   editable?: boolean;
+  hysteresisMargin?: number;
   onChange?: (next: CalibrationValues) => void;
   tracks?: TrackBox[];
   lastEventText?: string | null;
@@ -26,6 +27,7 @@ export const VirtualLineCanvas: React.FC<Props> = ({
   imageUrl,
   calibration,
   editable = false,
+  hysteresisMargin = 0.025,
   onChange,
   tracks = [],
   lastEventText,
@@ -94,6 +96,23 @@ export const VirtualLineCanvas: React.FC<Props> = ({
         onPointerUp={stopDrag}
         onPointerLeave={stopDrag}
       >
+        {/* Deadband ribbon (crossing margin preview while calibrating) */}
+        {editable && hysteresisMargin > 0 && (
+          <polygon
+            points={[
+              `${(calibration.line_x1 + nx * hysteresisMargin) * 1000},${(calibration.line_y1 + ny * hysteresisMargin) * 625}`,
+              `${(calibration.line_x2 + nx * hysteresisMargin) * 1000},${(calibration.line_y2 + ny * hysteresisMargin) * 625}`,
+              `${(calibration.line_x2 - nx * hysteresisMargin) * 1000},${(calibration.line_y2 - ny * hysteresisMargin) * 625}`,
+              `${(calibration.line_x1 - nx * hysteresisMargin) * 1000},${(calibration.line_y1 - ny * hysteresisMargin) * 625}`,
+            ].join(" ")}
+            fill="rgba(20, 184, 166, 0.16)"
+            stroke="rgba(20, 184, 166, 0.38)"
+            strokeWidth="1"
+            strokeDasharray="4 4"
+            pointerEvents="none"
+          />
+        )}
+
         {/* Gate Line */}
         <line
           x1={calibration.line_x1 * 1000}
@@ -190,6 +209,7 @@ export const VirtualLineCanvas: React.FC<Props> = ({
                 strokeWidth="3"
                 rx="4"
               />
+              <circle cx={rx + rw / 2} cy={ry + rh} r="5" fill="#14B8A6" stroke="#FFFFFF" strokeWidth="1.5" />
               <rect x={rx} y={Math.max(0, ry - 26)} width="128" height="24" rx="4" fill="#0284C7" />
               <text
                 x={rx + 8}

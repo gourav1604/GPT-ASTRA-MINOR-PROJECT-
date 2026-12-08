@@ -37,7 +37,7 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
 
   let res: Response;
   try {
-    res = await fetch(path, { ...options, headers });
+    res = await fetch(path, { ...options, cache: options.cache ?? "no-store", headers });
   } catch {
     throw new ApiError(
       0,

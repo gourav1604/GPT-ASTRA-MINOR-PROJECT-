@@ -160,6 +160,35 @@ class SingleCameraRunner:
             self._frame_jpeg = jpeg_bytes
             self._frame_seq += 1
 
+    def reset_preview(
+        self,
+        jpeg_bytes: Optional[bytes],
+        source_type: str = "RECORDED_VIDEO",
+        source_label: Optional[str] = None,
+    ) -> None:
+        """Stop active detection (if any) and clear previous run state after a source change."""
+        with self._lock:
+            if self._running:
+                self._cancel_ev.set()
+            thread = self._thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=3.0)
+
+        with self._lock:
+            self._running = False
+            self._status = "IDLE"
+            self._source_type = source_type
+            self._source_label = source_label
+            self._processed_frames = 0
+            self._total_frames = 0
+            self._progress_pct = 0.0
+            self._active_tracks = []
+            self._last_event_text = None
+            self._error_message = None
+            if jpeg_bytes is not None:
+                self._frame_jpeg = jpeg_bytes
+                self._frame_seq += 1
+
     def get_frame_jpeg(self) -> Optional[bytes]:
         with self._lock:
             if self._frame_jpeg is not None:
@@ -219,6 +248,7 @@ class SingleCameraRunner:
             self._total_frames = 0
             self._progress_pct = 0.0
             self._active_tracks = []
+            self._last_event_text = None
             self._error_message = None
 
             self._thread = threading.Thread(
@@ -391,6 +421,8 @@ def _render_frame(frame_bgr: np.ndarray, tracked, line_cfg: VirtualLineConfig) -
     for t in tracked:
         x1, y1, x2, y2 = int(t.x1), int(t.y1), int(t.x2), int(t.y2)
         cv2.rectangle(img, (x1, y1), (x2, y2), (56, 189, 248), 2)
+        bx, by = int((t.x1 + t.x2) / 2.0), int(t.y2)
+        cv2.circle(img, (bx, by), 4, (20, 184, 166), -1)
         cv2.putText(
             img,
             f"Bus #{t.track_id} ({t.conf:.2f})",

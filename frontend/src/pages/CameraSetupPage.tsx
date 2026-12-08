@@ -64,7 +64,11 @@ export const CameraSetupPage: React.FC = () => {
         inside_ref_x: cfg.inside_ref_x,
         inside_ref_y: cfg.inside_ref_y,
       });
-      setMargin(cfg.hysteresis_margin);
+      const safeMargin = Number(Math.min(0.05, Math.max(0.005, cfg.hysteresis_margin)).toFixed(3));
+      setMargin(safeMargin);
+      if (cfg.hysteresis_margin > 0.05) {
+        setNotice("Hysteresis margin was clamped from an overly wide value to 0.050. Click Save to apply.");
+      }
       setOffline(false);
       if (cfg.has_source_configured) {
         await refreshPreviewFrame();
@@ -292,19 +296,33 @@ export const CameraSetupPage: React.FC = () => {
           )}
 
           <div>
-            <label htmlFor="hysteresis-range" className="block text-xs font-semibold text-slate-700 mb-1">
-              Line Hysteresis Margin: <span className="font-mono">{margin.toFixed(3)}</span>
-            </label>
+            <div className="flex items-center justify-between mb-1">
+              <label htmlFor="hysteresis-range" className="text-xs font-semibold text-slate-700">
+                Line Margin (anti-jitter): <span className="font-mono">{margin.toFixed(3)}</span>
+              </label>
+              {margin !== 0.025 && (
+                <button
+                  type="button"
+                  onClick={() => setMargin(0.025)}
+                  className="text-[11px] font-semibold text-teal-700 hover:underline"
+                >
+                  Reset (0.025)
+                </button>
+              )}
+            </div>
             <input
               id="hysteresis-range"
               type="range"
               min={0.005}
-              max={0.1}
+              max={0.05}
               step={0.005}
               value={margin}
               onChange={(e) => setMargin(Number(e.target.value))}
               className="w-full accent-teal-600"
             />
+            <p className="text-[11px] text-slate-500 mt-1">
+              Recommended: <span className="font-mono">0.025</span>. Buses must cross past the shaded band around the line.
+            </p>
           </div>
         </div>
 
@@ -342,6 +360,7 @@ export const CameraSetupPage: React.FC = () => {
             imageUrl={previewUrl}
             calibration={calibration}
             editable={true}
+            hysteresisMargin={margin}
             onChange={setCalibration}
             emptyLabel="Upload a video file to preview the gate frame here, or drag the line using normalized coordinates."
           />

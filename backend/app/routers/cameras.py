@@ -165,7 +165,11 @@ async def upload_video(
     cfg.source_uri = str(dest_path)
     save_camera_config(cfg)
 
-    camera_runner.set_preview_frame(capture_preview_jpeg(str(dest_path)))
+    camera_runner.reset_preview(
+        capture_preview_jpeg(str(dest_path)),
+        source_type="RECORDED_VIDEO",
+        source_label=masked_source_label(cfg),
+    )
     return _config_to_out(cfg)
 
 
