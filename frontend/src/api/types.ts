@@ -20,7 +20,7 @@ export interface BusEventItem {
 }
 
 export interface CameraConfig {
-  source_type: "RECORDED_VIDEO" | "RTSP";
+  source_type: "RECORDED_VIDEO" | "RTSP" | "WEBCAM";
   masked_source_uri: string | null;
   has_source_configured: boolean;
   line_x1: number;
@@ -30,6 +30,14 @@ export interface CameraConfig {
   inside_ref_x: number;
   inside_ref_y: number;
   hysteresis_margin: number;
+  camera_index: number;
+  webcam_line_x1: number;
+  webcam_line_y1: number;
+  webcam_line_x2: number;
+  webcam_line_y2: number;
+  webcam_inside_ref_x: number;
+  webcam_inside_ref_y: number;
+  webcam_hysteresis_margin: number;
 }
 
 export interface RtspTestResponse {
@@ -57,6 +65,25 @@ export interface MonitorStatus {
   processed_frames: number;
   total_frames: number;
   progress_pct: number;
+  line_x1: number;
+  line_y1: number;
+  line_x2: number;
+  line_y2: number;
+  inside_ref_x: number;
+  inside_ref_y: number;
+  active_tracks: TrackBox[];
+  last_event_text: string | null;
+  error_message: string | null;
+}
+
+export interface LiveStatus {
+  running: boolean;
+  status: string;
+  source: "webcam";
+  camera_index: number;
+  fps: number;
+  processed_frames: number;
+  frame_seq: number;
   line_x1: number;
   line_y1: number;
   line_x2: number;

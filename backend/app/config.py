@@ -40,6 +40,9 @@ class Settings(BaseSettings):
     TRACK_BUFFER_FRAMES: int = 30
     LINE_HYSTERESIS_MARGIN: float = 0.025
     DUPLICATE_EVENT_COOLDOWN_SEC: int = 30
+    LIVE_MAX_WIDTH: int = 640
+    LIVE_TARGET_FPS: int = 12
+    LIVE_CONF_THRESHOLD: float = 0.35
 
     CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:8080"
 

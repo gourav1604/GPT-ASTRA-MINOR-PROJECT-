@@ -30,7 +30,7 @@ class BusEventOut(BaseModel):
 
 
 class CameraConfigOut(BaseModel):
-    source_type: Literal["RECORDED_VIDEO", "RTSP"]
+    source_type: Literal["RECORDED_VIDEO", "RTSP", "WEBCAM"]
     masked_source_uri: Optional[str] = None
     has_source_configured: bool = False
     line_x1: float
@@ -40,10 +40,18 @@ class CameraConfigOut(BaseModel):
     inside_ref_x: float
     inside_ref_y: float
     hysteresis_margin: float
+    camera_index: int = 0
+    webcam_line_x1: float = 0.10
+    webcam_line_y1: float = 0.55
+    webcam_line_x2: float = 0.90
+    webcam_line_y2: float = 0.55
+    webcam_inside_ref_x: float = 0.50
+    webcam_inside_ref_y: float = 0.85
+    webcam_hysteresis_margin: float = 0.025
 
 
 class CameraConfigUpdate(BaseModel):
-    source_type: Optional[Literal["RECORDED_VIDEO", "RTSP"]] = None
+    source_type: Optional[Literal["RECORDED_VIDEO", "RTSP", "WEBCAM"]] = None
     source_uri: Optional[str] = None
     line_x1: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     line_y1: Optional[float] = Field(default=None, ge=0.0, le=1.0)
@@ -52,6 +60,14 @@ class CameraConfigUpdate(BaseModel):
     inside_ref_x: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     inside_ref_y: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     hysteresis_margin: Optional[float] = Field(default=None, ge=0.002, le=0.25)
+    camera_index: Optional[int] = Field(default=None, ge=0, le=3)
+    webcam_line_x1: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    webcam_line_y1: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    webcam_line_x2: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    webcam_line_y2: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    webcam_inside_ref_x: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    webcam_inside_ref_y: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    webcam_hysteresis_margin: Optional[float] = Field(default=None, ge=0.002, le=0.25)
 
 
 class RtspTestRequest(BaseModel):
@@ -83,6 +99,30 @@ class MonitorStatusOut(BaseModel):
     processed_frames: int = 0
     total_frames: int = 0
     progress_pct: float = 0.0
+    line_x1: float
+    line_y1: float
+    line_x2: float
+    line_y2: float
+    inside_ref_x: float
+    inside_ref_y: float
+    active_tracks: List[TrackBoxOut] = []
+    last_event_text: Optional[str] = None
+    error_message: Optional[str] = None
+
+
+class LiveStartRequest(BaseModel):
+    source: Literal["webcam"] = "webcam"
+    camera_index: Optional[int] = Field(default=None, ge=0, le=3)
+
+
+class LiveStatusOut(BaseModel):
+    running: bool
+    status: str
+    source: Literal["webcam"] = "webcam"
+    camera_index: int = 0
+    fps: float = 0.0
+    processed_frames: int = 0
+    frame_seq: int = 0
     line_x1: float
     line_y1: float
     line_x2: float

@@ -16,6 +16,7 @@ interface Props {
   editable?: boolean;
   hysteresisMargin?: number;
   onChange?: (next: CalibrationValues) => void;
+  onImageError?: () => void;
   tracks?: TrackBox[];
   lastEventText?: string | null;
   emptyLabel?: string;
@@ -29,6 +30,7 @@ export const VirtualLineCanvas: React.FC<Props> = ({
   editable = false,
   hysteresisMargin = 0.025,
   onChange,
+  onImageError,
   tracks = [],
   lastEventText,
   emptyLabel = "No video frame available yet. Ask an admin to upload a video or set an RTSP stream in Camera Setup.",
@@ -78,6 +80,7 @@ export const VirtualLineCanvas: React.FC<Props> = ({
           alt="Gate camera view"
           className="w-full h-full object-fill block"
           draggable={false}
+          onError={onImageError}
         />
       ) : (
         <div className="w-full h-full flex flex-col items-center justify-center text-slate-400 p-6 text-center bg-gradient-to-b from-slate-900 to-slate-950">

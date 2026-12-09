@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Calendar, RefreshCw, X } from "lucide-react";
 import { ApiError, apiRequest } from "../api/client";
-import type { BusEventItem } from "../api/types";
+import type { BusEventItem, LiveStatus } from "../api/types";
 import { EmptyState, ErrorState, LoadingState, OfflineState } from "../components/StateViews";
 import { StatusBadge } from "../components/StatusBadge";
 import { formatClock12h } from "../utils/time";
@@ -11,6 +11,7 @@ export const EventLogPage: React.FC = () => {
   const [dateFilter, setDateFilter] = useState("");
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [liveRunning, setLiveRunning] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
   const [offline, setOffline] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -19,8 +20,14 @@ export const EventLogPage: React.FC = () => {
     setError(null);
     const qs = dateFilter ? `?date=${encodeURIComponent(dateFilter)}` : "";
     try {
-      const rows = await apiRequest<BusEventItem[]>(`/api/events${qs}`);
+      const [rows, live] = await Promise.all([
+        apiRequest<BusEventItem[]>(`/api/events${qs}`),
+        apiRequest<LiveStatus>("/api/live/status").catch(() => null),
+      ]);
       setEvents(rows);
+      if (live) {
+        setLiveRunning(live.running);
+      }
       setOffline(false);
       setLastUpdated(formatClock12h(new Date()));
     } catch (err) {
@@ -49,9 +56,10 @@ export const EventLogPage: React.FC = () => {
 
   useEffect(() => {
     void loadEvents();
-    const id = window.setInterval(() => void loadEvents(), 5000);
+    const intervalMs = liveRunning ? 2000 : 5000;
+    const id = window.setInterval(() => void loadEvents(), intervalMs);
     return () => window.clearInterval(id);
-  }, [loadEvents]);
+  }, [loadEvents, liveRunning]);
 
   if (loading) return <LoadingState label="Loading event log..." />;
   if (offline) return <OfflineState onRetry={() => void loadEvents()} />;

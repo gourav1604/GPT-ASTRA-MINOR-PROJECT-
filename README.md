@@ -28,6 +28,11 @@ Docker Compose (`SQLite` only):
 Copy-Item .env.example .env; docker compose up --build
 ```
 
+## Laptop Camera (Live Mode)
+
+- **Must run locally (not in Docker):** The `Laptop camera` source uses OpenCV (`CAP_DSHOW`) to open your host Windows webcam directly, which Docker containers cannot access.
+- **Demo tip:** Play a bus video on your phone at full brightness in landscape orientation, hold the phone in front of the laptop camera, and avoid screen glare/reflections. Use **Camera Setup** to pick camera `0–3` and position the gate line.
+
 ## Login Info
 
 Login accounts and passwords are configured via `.env` (see `.env.example` for variable names):

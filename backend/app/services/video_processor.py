@@ -3,11 +3,12 @@ from __future__ import annotations
 import json
 import os
 import socket
+import sys
 import threading
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 import cv2
@@ -22,9 +23,21 @@ from app.services.geometry import VirtualLineConfig
 from app.services.tracker import BusTracker
 
 
+ERR_CAMERA_NOT_FOUND = "Laptop camera not found. Try another camera number."
+ERR_CAMERA_BUSY = "Camera is being used by another app. Close it and try again."
+ERR_CAMERA_BLOCKED = (
+    "Camera access is blocked. Turn on Settings > Privacy > Camera > Let desktop apps access your camera."
+)
+ERR_CAMERA_TIMEOUT = "Camera stopped sending video."
+
+
+class WebcamOpenError(RuntimeError):
+    """Plain-language failure raised when opening or reading the laptop webcam."""
+
+
 @dataclass
 class CameraConfig:
-    source_type: str = "RECORDED_VIDEO"  # RECORDED_VIDEO | RTSP
+    source_type: str = "RECORDED_VIDEO"  # RECORDED_VIDEO | RTSP | WEBCAM
     source_uri: Optional[str] = None
     line_x1: float = 0.10
     line_y1: float = 0.55
@@ -33,6 +46,14 @@ class CameraConfig:
     inside_ref_x: float = 0.50
     inside_ref_y: float = 0.85
     hysteresis_margin: float = 0.025
+    camera_index: int = 0
+    webcam_line_x1: float = 0.10
+    webcam_line_y1: float = 0.55
+    webcam_line_x2: float = 0.90
+    webcam_line_y2: float = 0.55
+    webcam_inside_ref_x: float = 0.50
+    webcam_inside_ref_y: float = 0.85
+    webcam_hysteresis_margin: float = 0.025
 
 
 def load_camera_config() -> CameraConfig:
@@ -56,11 +77,179 @@ def save_camera_config(cfg: CameraConfig) -> CameraConfig:
 
 
 def masked_source_label(cfg: CameraConfig) -> Optional[str]:
+    if cfg.source_type == "WEBCAM":
+        return f"Laptop camera #{cfg.camera_index}"
     if not cfg.source_uri:
         return None
     if cfg.source_type == "RTSP":
         return mask_rtsp_url(cfg.source_uri)
     return cfg.source_uri.replace("\\", "/").split("/")[-1]
+
+
+def _is_windows_camera_privacy_blocked() -> bool:
+    """Return True when Windows Camera privacy denies desktop app access."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import winreg
+    except ImportError:
+        return False
+
+    checks = [
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam"),
+        (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam"),
+        (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam\NonPackaged"),
+    ]
+    for root, subkey in checks:
+        try:
+            with winreg.OpenKey(root, subkey) as key:
+                val, _ = winreg.QueryValueEx(key, "Value")
+                if isinstance(val, str) and val.strip().lower() == "deny":
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+def _count_windows_video_cameras() -> Optional[int]:
+    """Count physical/USB video capture devices registered on Windows, or None if unavailable."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import winreg
+    except ImportError:
+        return None
+
+    path = r"SYSTEM\CurrentControlSet\Control\DeviceClasses\{e5323777-f976-4f5b-9b55-b94699c46e44}"
+    count = 0
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path) as key:
+            idx = 0
+            while True:
+                try:
+                    sub = winreg.EnumKey(key, idx)
+                    if sub.startswith("##?#"):
+                        count += 1
+                    idx += 1
+                except OSError:
+                    break
+        return count
+    except OSError:
+        return None
+
+
+def _classify_webcam_open_failure(camera_index: int) -> str:
+    """Map an unopenable webcam handle to a plain-language diagnostic message."""
+    if _is_windows_camera_privacy_blocked():
+        return ERR_CAMERA_BLOCKED
+    hw_count = _count_windows_video_cameras()
+    if hw_count is not None:
+        if hw_count == 0 or camera_index >= hw_count:
+            return ERR_CAMERA_NOT_FOUND
+        return ERR_CAMERA_BUSY
+    return ERR_CAMERA_NOT_FOUND
+
+
+def open_webcam_capture(camera_index: int):
+    """Open local webcam via DirectShow on Windows."""
+    if sys.platform == "win32":
+        return cv2.VideoCapture(camera_index, cv2.CAP_DSHOW)
+    return cv2.VideoCapture(camera_index)
+
+
+def open_verified_webcam(camera_index: int):
+    """Open webcam and raise WebcamOpenError with a plain-language message on failure."""
+    cap = None
+    try:
+        cap = open_webcam_capture(camera_index)
+    except Exception as exc:
+        if _is_windows_camera_privacy_blocked():
+            raise WebcamOpenError(ERR_CAMERA_BLOCKED) from exc
+        raise WebcamOpenError(_classify_webcam_open_failure(camera_index)) from exc
+
+    if cap is None or not cap.isOpened():
+        if cap is not None:
+            try:
+                cap.release()
+            except Exception:
+                pass
+        raise WebcamOpenError(_classify_webcam_open_failure(camera_index))
+    return cap
+
+
+def resize_max_width(frame: np.ndarray, max_width: int) -> np.ndarray:
+    """Resize BGR frame preserving aspect ratio when width exceeds max_width."""
+    if max_width <= 0 or frame.shape[1] <= max_width:
+        return frame
+    scale = max_width / float(frame.shape[1])
+    new_h = max(1, int(round(frame.shape[0] * scale)))
+    return cv2.resize(frame, (max_width, new_h), interpolation=cv2.INTER_AREA)
+
+
+def _build_pipeline_components(
+    line_cfg: VirtualLineConfig,
+    conf_threshold: float,
+    session_factory: sessionmaker[Session],
+) -> tuple[YOLO11BusDetector, BusTracker, CrossingEventEngine, Session]:
+    db = session_factory()
+    try:
+        detector = YOLO11BusDetector(
+            weights_path=settings.yolo_weights_path,
+            conf_threshold=conf_threshold,
+        )
+        tracker = BusTracker(
+            track_high_thresh=conf_threshold,
+            new_track_thresh=conf_threshold,
+            track_buffer=settings.TRACK_BUFFER_FRAMES,
+        )
+        engine = CrossingEventEngine(
+            line_config=line_cfg,
+            cooldown_sec=settings.DUPLICATE_EVENT_COOLDOWN_SEC,
+        )
+        return detector, tracker, engine, db
+    except Exception:
+        db.close()
+        raise
+
+
+def _process_frame_step(
+    frame: np.ndarray,
+    detector: YOLO11BusDetector,
+    tracker: BusTracker,
+    engine: CrossingEventEngine,
+    video_time_sec: float,
+    db: Session,
+    max_width: int = 0,
+) -> tuple[np.ndarray, list, list]:
+    """Run resize (optional) + bus detection + ByteTrack + crossing evaluation on one frame."""
+    work_frame = resize_max_width(frame, max_width)
+    fh, fw = work_frame.shape[:2]
+    boxes = detector.detect(work_frame)
+    tracked = tracker.update(boxes, work_frame)
+    new_events = engine.process_frame_tracks(
+        frame_width=fw,
+        frame_height=fh,
+        tracked_objects=tracked,
+        video_time_sec=video_time_sec,
+        db=db,
+    )
+    return work_frame, tracked, new_events
+
+
+def _tracks_to_payload(tracked: list, fw: int, fh: int) -> List[Dict[str, Any]]:
+    w_denom = max(fw, 1)
+    h_denom = max(fh, 1)
+    return [
+        {
+            "track_id": t.track_id,
+            "x1": round(t.x1 / w_denom, 4),
+            "y1": round(t.y1 / h_denom, 4),
+            "x2": round(t.x2 / w_denom, 4),
+            "y2": round(t.y2 / h_denom, 4),
+            "conf": round(t.conf, 2),
+        }
+        for t in tracked
+    ]
 
 
 def _verify_rtsp_tcp_reachable(rtsp_url: str, timeout_sec: float = 2.5) -> None:
@@ -227,6 +416,10 @@ class SingleCameraRunner:
                 "error_message": self._error_message,
             }
 
+    def is_running(self) -> bool:
+        with self._lock:
+            return self._running
+
     def start(self, session_factory: Optional[sessionmaker[Session]] = None) -> Dict[str, Any]:
         from app import database as db_module
 
@@ -237,8 +430,8 @@ class SingleCameraRunner:
         sf = session_factory or db_module.SessionLocal
 
         with self._lock:
-            if self._running:
-                raise RuntimeError("Detection is already running.")
+            if self._running or live_runner.is_running():
+                raise RuntimeError("Another detection source is already running. Stop it first.")
             self._cancel_ev.clear()
             self._running = True
             self._status = "STARTING"
@@ -269,29 +462,21 @@ class SingleCameraRunner:
         return self.get_status()
 
     def _run_loop(self, cfg: CameraConfig, session_factory: sessionmaker[Session]) -> None:
-        db = session_factory()
+        line_cfg = VirtualLineConfig(
+            x1=cfg.line_x1,
+            y1=cfg.line_y1,
+            x2=cfg.line_x2,
+            y2=cfg.line_y2,
+            inside_ref_x=cfg.inside_ref_x,
+            inside_ref_y=cfg.inside_ref_y,
+            hysteresis_margin=cfg.hysteresis_margin,
+        )
+        db: Optional[Session] = None
         try:
-            detector = YOLO11BusDetector(
-                weights_path=settings.yolo_weights_path,
+            detector, tracker, engine, db = _build_pipeline_components(
+                line_cfg=line_cfg,
                 conf_threshold=settings.DETECTION_CONF_THRESHOLD,
-            )
-            tracker = BusTracker(
-                track_high_thresh=settings.DETECTION_CONF_THRESHOLD,
-                new_track_thresh=settings.DETECTION_CONF_THRESHOLD,
-                track_buffer=settings.TRACK_BUFFER_FRAMES,
-            )
-            line_cfg = VirtualLineConfig(
-                x1=cfg.line_x1,
-                y1=cfg.line_y1,
-                x2=cfg.line_x2,
-                y2=cfg.line_y2,
-                inside_ref_x=cfg.inside_ref_x,
-                inside_ref_y=cfg.inside_ref_y,
-                hysteresis_margin=cfg.hysteresis_margin,
-            )
-            engine = CrossingEventEngine(
-                line_config=line_cfg,
-                cooldown_sec=settings.DUPLICATE_EVENT_COOLDOWN_SEC,
+                session_factory=session_factory,
             )
 
             source_path = cfg.source_uri or ""
@@ -331,32 +516,22 @@ class SingleCameraRunner:
                         break
 
                     if frame_idx % frame_stride == 0:
-                        fh, fw = frame.shape[:2]
-                        boxes = detector.detect(frame)
-                        tracked = tracker.update(boxes, frame)
-                        new_events = engine.process_frame_tracks(
-                            frame_width=fw,
-                            frame_height=fh,
-                            tracked_objects=tracked,
+                        work_frame, tracked, new_events = _process_frame_step(
+                            frame=frame,
+                            detector=detector,
+                            tracker=tracker,
+                            engine=engine,
                             video_time_sec=frame_idx / fps,
                             db=db,
+                            max_width=0,
                         )
+                        fh, fw = work_frame.shape[:2]
 
                         now_wall = time.perf_counter()
                         if frame_idx == 0 or (now_wall - last_render) >= 0.25 or new_events:
-                            annotated = _render_frame(frame, tracked, line_cfg)
+                            annotated = _render_frame(work_frame, tracked, line_cfg)
                             ok_enc, buf = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 82])
-                            tracks_payload = [
-                                {
-                                    "track_id": t.track_id,
-                                    "x1": round(t.x1 / max(fw, 1), 4),
-                                    "y1": round(t.y1 / max(fh, 1), 4),
-                                    "x2": round(t.x2 / max(fw, 1), 4),
-                                    "y2": round(t.y2 / max(fh, 1), 4),
-                                    "conf": round(t.conf, 2),
-                                }
-                                for t in tracked
-                            ]
+                            tracks_payload = _tracks_to_payload(tracked, fw, fh)
                             pct = (
                                 min(99.0, ((frame_idx + 1) / float(total_frames)) * 100.0)
                                 if total_frames > 0
@@ -404,7 +579,8 @@ class SingleCameraRunner:
                 self._active_tracks = []
                 self._error_message = safe_msg
         finally:
-            db.close()
+            if db is not None:
+                db.close()
 
 
 def _render_frame(frame_bgr: np.ndarray, tracked, line_cfg: VirtualLineConfig) -> np.ndarray:
@@ -436,4 +612,334 @@ def _render_frame(frame_bgr: np.ndarray, tracked, line_cfg: VirtualLineConfig) -
     return img
 
 
+class LiveWebcamRunner:
+    """Real-time laptop webcam capture (latest-frame drop buffer) + YOLO11/ByteTrack runner."""
+
+    def __init__(self, no_frame_timeout_sec: float = 5.0) -> None:
+        self._lock = threading.Lock()
+        self._frame_cond = threading.Condition(self._lock)
+        self._cap_lock = threading.Lock()
+
+        self._no_frame_timeout_sec = no_frame_timeout_sec
+        self._stop_ev = threading.Event()
+        self._capture_thread: Optional[threading.Thread] = None
+        self._infer_thread: Optional[threading.Thread] = None
+        self._cap = None
+
+        self._latest_raw: Optional[Tuple[np.ndarray, float]] = None
+        self._running: bool = False
+        self._status: str = "IDLE"
+        self._camera_index: int = 0
+        self._fps: float = 0.0
+        self._processed_frames: int = 0
+        self._frame_seq: int = 0
+        self._frame_jpeg: Optional[bytes] = None
+        self._active_tracks: List[Dict[str, Any]] = []
+        self._last_event_text: Optional[str] = None
+        self._error_message: Optional[str] = None
+
+        self._preview_lock = threading.Lock()
+        self._preview_stop_ev = threading.Event()
+        self._preview_done_ev = threading.Event()
+        self._preview_done_ev.set()
+
+    def is_running(self) -> bool:
+        with self._lock:
+            return self._running
+
+    def _release_capture(self) -> None:
+        with self._cap_lock:
+            cap = self._cap
+            self._cap = None
+        if cap is not None:
+            try:
+                cap.release()
+            except Exception:
+                pass
+
+    def stop_preview(self, timeout: float = 2.5) -> None:
+        self._preview_stop_ev.set()
+        self._preview_done_ev.wait(timeout=timeout)
+
+    def acquire_preview_capture(self, camera_index: int):
+        """Claim webcam exclusively for idle Camera Setup preview."""
+        with self._preview_lock:
+            if self.is_running() or camera_runner.is_running():
+                raise RuntimeError("Another detection source is currently running.")
+            self.stop_preview()
+            cap = open_verified_webcam(camera_index)
+            self._preview_stop_ev.clear()
+            self._preview_done_ev.clear()
+            return cap
+
+    def release_preview_capture(self, cap) -> None:
+        try:
+            if cap is not None:
+                cap.release()
+        except Exception:
+            pass
+        finally:
+            self._preview_done_ev.set()
+
+    def set_error(self, message: str) -> None:
+        with self._lock:
+            self._running = False
+            self._status = "ERROR"
+            self._active_tracks = []
+            self._error_message = message
+            self._frame_cond.notify_all()
+
+    def get_status(self) -> Dict[str, Any]:
+        cfg = load_camera_config()
+        with self._lock:
+            return {
+                "running": self._running,
+                "status": self._status,
+                "source": "webcam",
+                "camera_index": self._camera_index if self._running else cfg.camera_index,
+                "fps": round(self._fps, 1),
+                "processed_frames": self._processed_frames,
+                "frame_seq": self._frame_seq,
+                "line_x1": cfg.webcam_line_x1,
+                "line_y1": cfg.webcam_line_y1,
+                "line_x2": cfg.webcam_line_x2,
+                "line_y2": cfg.webcam_line_y2,
+                "inside_ref_x": cfg.webcam_inside_ref_x,
+                "inside_ref_y": cfg.webcam_inside_ref_y,
+                "active_tracks": list(self._active_tracks),
+                "last_event_text": self._last_event_text,
+                "error_message": self._error_message,
+            }
+
+    def wait_for_frame(self, last_seq: int, timeout: float = 0.5) -> tuple[bool, int, Optional[bytes]]:
+        with self._frame_cond:
+            if self._running and self._frame_seq <= last_seq:
+                self._frame_cond.wait(timeout=timeout)
+            return self._running, self._frame_seq, self._frame_jpeg
+
+    def start(
+        self,
+        camera_index: Optional[int] = None,
+        session_factory: Optional[sessionmaker[Session]] = None,
+    ) -> Dict[str, Any]:
+        from app import database as db_module
+
+        if camera_runner.is_running():
+            raise RuntimeError("Video/RTSP detection is already running. Stop it first.")
+
+        with self._lock:
+            if self._running:
+                raise RuntimeError("Laptop camera detection is already running.")
+
+        self.stop_preview()
+
+        cfg = load_camera_config()
+        target_idx = cfg.camera_index if camera_index is None else int(camera_index)
+        line_cfg = VirtualLineConfig(
+            x1=cfg.webcam_line_x1,
+            y1=cfg.webcam_line_y1,
+            x2=cfg.webcam_line_x2,
+            y2=cfg.webcam_line_y2,
+            inside_ref_x=cfg.webcam_inside_ref_x,
+            inside_ref_y=cfg.webcam_inside_ref_y,
+            hysteresis_margin=cfg.webcam_hysteresis_margin,
+        )
+        sf = session_factory or db_module.SessionLocal
+
+        try:
+            detector, tracker, engine, db = _build_pipeline_components(
+                line_cfg=line_cfg,
+                conf_threshold=settings.LIVE_CONF_THRESHOLD,
+                session_factory=sf,
+            )
+        except Exception as exc:
+            self.set_error(str(exc))
+            raise
+
+        try:
+            cap = open_verified_webcam(target_idx)
+        except WebcamOpenError as exc:
+            db.close()
+            self.set_error(str(exc))
+            raise
+
+        if cfg.camera_index != target_idx or cfg.source_type != "WEBCAM":
+            cfg.source_type = "WEBCAM"
+            cfg.camera_index = target_idx
+            save_camera_config(cfg)
+
+        with self._cap_lock:
+            self._cap = cap
+
+        with self._lock:
+            self._stop_ev.clear()
+            self._latest_raw = None
+            self._running = True
+            self._status = "RUNNING"
+            self._camera_index = target_idx
+            self._fps = 0.0
+            self._processed_frames = 0
+            self._active_tracks = []
+            self._last_event_text = None
+            self._error_message = None
+
+            self._capture_thread = threading.Thread(
+                target=self._capture_loop,
+                args=(cap,),
+                daemon=True,
+                name="webcam-capture",
+            )
+            self._infer_thread = threading.Thread(
+                target=self._inference_loop,
+                args=(line_cfg, detector, tracker, engine, db),
+                daemon=True,
+                name="webcam-infer",
+            )
+            self._capture_thread.start()
+            self._infer_thread.start()
+
+        return self.get_status()
+
+    def stop(self) -> Dict[str, Any]:
+        with self._lock:
+            was_running = self._running
+            if was_running:
+                self._stop_ev.set()
+                self._frame_cond.notify_all()
+            cap_t = self._capture_thread
+            inf_t = self._infer_thread
+
+        if cap_t is not None and cap_t.is_alive() and cap_t is not threading.current_thread():
+            cap_t.join(timeout=3.0)
+        if inf_t is not None and inf_t.is_alive() and inf_t is not threading.current_thread():
+            inf_t.join(timeout=3.0)
+
+        self._release_capture()
+
+        with self._lock:
+            self._running = False
+            if was_running or self._status != "ERROR":
+                self._status = "STOPPED"
+                self._error_message = None
+            self._active_tracks = []
+            self._frame_jpeg = None
+            self._latest_raw = None
+            self._capture_thread = None
+            self._infer_thread = None
+            self._frame_cond.notify_all()
+
+        return self.get_status()
+
+    def _capture_loop(self, cap) -> None:
+        last_good = time.monotonic()
+        try:
+            while not self._stop_ev.is_set():
+                ok, frame = cap.read()
+                now = time.monotonic()
+                if ok and frame is not None:
+                    with self._lock:
+                        # Keep only the latest raw frame so live view never lags
+                        self._latest_raw = (frame, now)
+                    last_good = now
+                else:
+                    if (now - last_good) >= self._no_frame_timeout_sec:
+                        self._stop_ev.set()
+                        with self._lock:
+                            self._running = False
+                            self._status = "ERROR"
+                            self._error_message = ERR_CAMERA_TIMEOUT
+                            self._active_tracks = []
+                            self._frame_cond.notify_all()
+                        break
+                    time.sleep(0.02)
+        except Exception as exc:
+            self._stop_ev.set()
+            with self._lock:
+                self._running = False
+                self._status = "ERROR"
+                self._error_message = str(exc) or ERR_CAMERA_TIMEOUT
+                self._active_tracks = []
+                self._frame_cond.notify_all()
+        finally:
+            self._release_capture()
+
+    def _inference_loop(
+        self,
+        line_cfg: VirtualLineConfig,
+        detector: YOLO11BusDetector,
+        tracker: BusTracker,
+        engine: CrossingEventEngine,
+        db: Session,
+    ) -> None:
+        target_fps = max(1, min(30, int(settings.LIVE_TARGET_FPS)))
+        interval = 1.0 / float(target_fps)
+        max_width = max(160, int(settings.LIVE_MAX_WIDTH))
+        started_wall = time.monotonic()
+        last_consumed_ts = -1.0
+        ema_fps = 0.0
+        last_tick = started_wall
+
+        try:
+            while not self._stop_ev.is_set():
+                loop_start = time.monotonic()
+                raw_entry: Optional[Tuple[np.ndarray, float]] = None
+                with self._lock:
+                    if self._latest_raw is not None and self._latest_raw[1] > last_consumed_ts:
+                        raw_entry = self._latest_raw
+
+                if raw_entry is None:
+                    time.sleep(0.01)
+                    continue
+
+                frame, captured_at = raw_entry
+                last_consumed_ts = captured_at
+                work_frame, tracked, _new_events = _process_frame_step(
+                    frame=frame,
+                    detector=detector,
+                    tracker=tracker,
+                    engine=engine,
+                    video_time_sec=max(0.0, captured_at - started_wall),
+                    db=db,
+                    max_width=max_width,
+                )
+                fh, fw = work_frame.shape[:2]
+                annotated = _render_frame(work_frame, tracked, line_cfg)
+                ok_enc, buf = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 80])
+                tracks_payload = _tracks_to_payload(tracked, fw, fh)
+
+                now_done = time.monotonic()
+                dt = max(1e-3, now_done - last_tick)
+                inst_fps = 1.0 / dt
+                ema_fps = inst_fps if ema_fps == 0.0 else (0.7 * ema_fps + 0.3 * inst_fps)
+                last_tick = now_done
+
+                with self._lock:
+                    if ok_enc:
+                        self._frame_jpeg = buf.tobytes()
+                        self._frame_seq += 1
+                    self._processed_frames += 1
+                    self._fps = ema_fps
+                    self._active_tracks = tracks_payload
+                    if engine.last_event_text:
+                        self._last_event_text = engine.last_event_text
+                    self._frame_cond.notify_all()
+
+                elapsed = time.monotonic() - loop_start
+                remaining = interval - elapsed
+                if remaining > 0:
+                    time.sleep(remaining)
+        except Exception as exc:
+            self._stop_ev.set()
+            self._release_capture()
+            with self._lock:
+                self._running = False
+                self._status = "ERROR"
+                self._error_message = str(exc)
+                self._active_tracks = []
+                self._frame_cond.notify_all()
+        finally:
+            db.close()
+
+
 camera_runner = SingleCameraRunner()
+live_runner = LiveWebcamRunner()

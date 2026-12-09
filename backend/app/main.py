@@ -9,8 +9,9 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app import database as db_module
 from app.config import settings
-from app.routers import auth, cameras, events
+from app.routers import auth, cameras, events, live
 from app.seed import get_seed_accounts
+from app.services.video_processor import camera_runner, live_runner
 
 
 @asynccontextmanager
@@ -22,7 +23,12 @@ async def lifespan(_app: FastAPI):
     db_module.Base.metadata.create_all(bind=db_module.engine)
     # Warm bcrypt seed accounts from .env
     get_seed_accounts()
-    yield
+    try:
+        yield
+    finally:
+        live_runner.stop()
+        live_runner.stop_preview()
+        camera_runner.stop()
 
 
 app = FastAPI(
@@ -55,6 +61,7 @@ async def sqlalchemy_exception_handler(_request: Request, exc: SQLAlchemyError):
 app.include_router(auth.router)
 app.include_router(events.router)
 app.include_router(cameras.router)
+app.include_router(live.router)
 
 
 @app.get("/api/health", tags=["Health"])

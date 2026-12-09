@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowLeftRight, Save, Trash2, Upload, Wifi } from "lucide-react";
-import { ApiError, apiRequest, fetchAuthorizedFrameBlobUrl } from "../api/client";
+import { ArrowLeftRight, Laptop, Save, Trash2, Upload, Wifi } from "lucide-react";
+import { ApiError, apiRequest, fetchAuthorizedFrameBlobUrl, getStoredToken } from "../api/client";
 import type { CameraConfig, RtspTestResponse } from "../api/types";
 import { ErrorState, LoadingState, OfflineState, PermissionDeniedState } from "../components/StateViews";
 import { CalibrationValues, VirtualLineCanvas } from "../components/VirtualLineCanvas";
@@ -11,8 +11,9 @@ export const CameraSetupPage: React.FC = () => {
   const isAdmin = user?.role === "admin";
 
   const [config, setConfig] = useState<CameraConfig | null>(null);
-  const [sourceType, setSourceType] = useState<"RECORDED_VIDEO" | "RTSP">("RECORDED_VIDEO");
+  const [sourceType, setSourceType] = useState<"RECORDED_VIDEO" | "RTSP" | "WEBCAM">("RECORDED_VIDEO");
   const [rtspUrl, setRtspUrl] = useState("");
+  const [cameraIndex, setCameraIndex] = useState(0);
   const [calibration, setCalibration] = useState<CalibrationValues>({
     line_x1: 0.1,
     line_y1: 0.55,
@@ -22,8 +23,19 @@ export const CameraSetupPage: React.FC = () => {
     inside_ref_y: 0.85,
   });
   const [margin, setMargin] = useState(0.025);
+  const [webcamCalibration, setWebcamCalibration] = useState<CalibrationValues>({
+    line_x1: 0.1,
+    line_y1: 0.55,
+    line_x2: 0.9,
+    line_y2: 0.55,
+    inside_ref_x: 0.5,
+    inside_ref_y: 0.85,
+  });
+  const [webcamMargin, setWebcamMargin] = useState(0.025);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const previewUrlRef = useRef<string | null>(null);
+  const [webcamPreviewError, setWebcamPreviewError] = useState<string | null>(null);
+  const [webcamPreviewAttempt, setWebcamPreviewAttempt] = useState(0);
 
   const [loading, setLoading] = useState(true);
   const [offline, setOffline] = useState(false);
@@ -66,11 +78,23 @@ export const CameraSetupPage: React.FC = () => {
       });
       const safeMargin = Number(Math.min(0.05, Math.max(0.005, cfg.hysteresis_margin)).toFixed(3));
       setMargin(safeMargin);
+      setCameraIndex(cfg.camera_index ?? 0);
+      setWebcamCalibration({
+        line_x1: cfg.webcam_line_x1,
+        line_y1: cfg.webcam_line_y1,
+        line_x2: cfg.webcam_line_x2,
+        line_y2: cfg.webcam_line_y2,
+        inside_ref_x: cfg.webcam_inside_ref_x,
+        inside_ref_y: cfg.webcam_inside_ref_y,
+      });
+      setWebcamMargin(
+        Number(Math.min(0.05, Math.max(0.005, cfg.webcam_hysteresis_margin ?? 0.025)).toFixed(3))
+      );
       if (cfg.hysteresis_margin > 0.05) {
         setNotice("Hysteresis margin was clamped from an overly wide value to 0.050. Click Save to apply.");
       }
       setOffline(false);
-      if (cfg.has_source_configured) {
+      if (cfg.source_type !== "WEBCAM" && cfg.has_source_configured) {
         await refreshPreviewFrame();
       }
     } catch (err) {
@@ -100,13 +124,67 @@ export const CameraSetupPage: React.FC = () => {
   if (loading) return <LoadingState label="Loading camera setup..." />;
   if (offline) return <OfflineState onRetry={() => void loadConfig()} />;
 
+  const activeCalibration = sourceType === "WEBCAM" ? webcamCalibration : calibration;
+  const activeMargin = sourceType === "WEBCAM" ? webcamMargin : margin;
+
+  const setActiveCalibration = (next: CalibrationValues) => {
+    if (sourceType === "WEBCAM") {
+      setWebcamCalibration(next);
+    } else {
+      setCalibration(next);
+    }
+  };
+
+  const setActiveMargin = (next: number) => {
+    if (sourceType === "WEBCAM") {
+      setWebcamMargin(next);
+    } else {
+      setMargin(next);
+    }
+  };
+
+  const token = getStoredToken() || "";
+  const webcamPreviewStreamUrl =
+    sourceType === "WEBCAM" && !webcamPreviewError
+      ? `/api/live/stream?preview=1&camera_index=${cameraIndex}&attempt=${webcamPreviewAttempt}&token=${encodeURIComponent(
+          token
+        )}`
+      : null;
+
+  const handleWebcamPreviewError = async () => {
+    if (sourceType !== "WEBCAM") return;
+    setWebcamPreviewError("Unable to open laptop camera preview.");
+    const controller = new AbortController();
+    try {
+      const res = await fetch(
+        `/api/live/stream?preview=1&camera_index=${cameraIndex}`,
+        {
+          headers: token ? { Authorization: `Bearer ${token}` } : {},
+          cache: "no-store",
+          signal: controller.signal,
+        }
+      );
+      if (res.ok) {
+        controller.abort();
+        setWebcamPreviewError(null);
+        return;
+      }
+      const errBody = (await res.json().catch(() => null)) as { detail?: string } | null;
+      if (errBody?.detail) {
+        setWebcamPreviewError(errBody.detail);
+      }
+    } catch {
+      // keep fallback error message
+    }
+  };
+
   const handleFlipInsideSide = () => {
-    const midX = (calibration.line_x1 + calibration.line_x2) / 2;
-    const midY = (calibration.line_y1 + calibration.line_y2) / 2;
-    const nx = Math.max(0.05, Math.min(0.95, 2 * midX - calibration.inside_ref_x));
-    const ny = Math.max(0.05, Math.min(0.95, 2 * midY - calibration.inside_ref_y));
-    setCalibration({
-      ...calibration,
+    const midX = (activeCalibration.line_x1 + activeCalibration.line_x2) / 2;
+    const midY = (activeCalibration.line_y1 + activeCalibration.line_y2) / 2;
+    const nx = Math.max(0.05, Math.min(0.95, 2 * midX - activeCalibration.inside_ref_x));
+    const ny = Math.max(0.05, Math.min(0.95, 2 * midY - activeCalibration.inside_ref_y));
+    setActiveCalibration({
+      ...activeCalibration,
       inside_ref_x: Number(nx.toFixed(3)),
       inside_ref_y: Number(ny.toFixed(3)),
     });
@@ -156,14 +234,28 @@ export const CameraSetupPage: React.FC = () => {
     setError(null);
     setNotice(null);
     try {
+      const bodyPayload =
+        sourceType === "WEBCAM"
+          ? {
+              source_type: "WEBCAM",
+              camera_index: cameraIndex,
+              webcam_line_x1: webcamCalibration.line_x1,
+              webcam_line_y1: webcamCalibration.line_y1,
+              webcam_line_x2: webcamCalibration.line_x2,
+              webcam_line_y2: webcamCalibration.line_y2,
+              webcam_inside_ref_x: webcamCalibration.inside_ref_x,
+              webcam_inside_ref_y: webcamCalibration.inside_ref_y,
+              webcam_hysteresis_margin: webcamMargin,
+            }
+          : {
+              source_type: sourceType,
+              source_uri: sourceType === "RTSP" && rtspUrl.trim() ? rtspUrl.trim() : undefined,
+              ...calibration,
+              hysteresis_margin: margin,
+            };
       const updated = await apiRequest<CameraConfig>("/api/camera", {
         method: "PUT",
-        body: JSON.stringify({
-          source_type: sourceType,
-          source_uri: sourceType === "RTSP" && rtspUrl.trim() ? rtspUrl.trim() : undefined,
-          ...calibration,
-          hysteresis_margin: margin,
-        }),
+        body: JSON.stringify(bodyPayload),
       });
       setConfig(updated);
       setRtspUrl("");
@@ -238,15 +330,58 @@ export const CameraSetupPage: React.FC = () => {
             <select
               id="source-type"
               value={sourceType}
-              onChange={(e) => setSourceType(e.target.value as "RECORDED_VIDEO" | "RTSP")}
+              onChange={(e) => {
+                const nextType = e.target.value as "RECORDED_VIDEO" | "RTSP" | "WEBCAM";
+                setSourceType(nextType);
+                setWebcamPreviewError(null);
+              }}
               className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
             >
               <option value="RECORDED_VIDEO">Uploaded Video File</option>
               <option value="RTSP">Live RTSP Stream</option>
+              <option value="WEBCAM">Laptop camera</option>
             </select>
           </div>
 
-          {sourceType === "RECORDED_VIDEO" ? (
+          {sourceType === "WEBCAM" ? (
+            <div className="space-y-3">
+              <div>
+                <label htmlFor="camera-index" className="block text-xs font-semibold text-slate-700 mb-1">
+                  Camera Number
+                </label>
+                <select
+                  id="camera-index"
+                  value={cameraIndex}
+                  onChange={(e) => {
+                    setCameraIndex(Number(e.target.value));
+                    setWebcamPreviewError(null);
+                    setWebcamPreviewAttempt((n) => n + 1);
+                  }}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                >
+                  <option value={0}>Camera 0 (Built-in / Default)</option>
+                  <option value={1}>Camera 1</option>
+                  <option value={2}>Camera 2</option>
+                  <option value={3}>Camera 3</option>
+                </select>
+              </div>
+              <div className="flex items-start gap-2 p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-600">
+                <Laptop className="w-4 h-4 text-teal-600 shrink-0 mt-0.5" />
+                <span>
+                  Uses a separate normalized gate line so your saved video setup stays untouched.
+                </span>
+              </div>
+              {webcamPreviewError && (
+                <ErrorState
+                  message={webcamPreviewError}
+                  onRetry={() => {
+                    setWebcamPreviewError(null);
+                    setWebcamPreviewAttempt((n) => n + 1);
+                  }}
+                />
+              )}
+            </div>
+          ) : sourceType === "RECORDED_VIDEO" ? (
             <label className="flex items-center justify-center gap-2 w-full px-3 py-3 rounded-lg border border-dashed border-slate-300 hover:border-teal-500 text-xs font-semibold cursor-pointer bg-slate-50">
               <Upload className="w-4 h-4 text-teal-600" />
               <span>{uploading ? "Uploading..." : "Upload Video (.mp4, .avi, .mov)"}</span>
@@ -298,12 +433,12 @@ export const CameraSetupPage: React.FC = () => {
           <div>
             <div className="flex items-center justify-between mb-1">
               <label htmlFor="hysteresis-range" className="text-xs font-semibold text-slate-700">
-                Line Margin (anti-jitter): <span className="font-mono">{margin.toFixed(3)}</span>
+                Line Margin (anti-jitter): <span className="font-mono">{activeMargin.toFixed(3)}</span>
               </label>
-              {margin !== 0.025 && (
+              {activeMargin !== 0.025 && (
                 <button
                   type="button"
-                  onClick={() => setMargin(0.025)}
+                  onClick={() => setActiveMargin(0.025)}
                   className="text-[11px] font-semibold text-teal-700 hover:underline"
                 >
                   Reset (0.025)
@@ -316,8 +451,8 @@ export const CameraSetupPage: React.FC = () => {
               min={0.005}
               max={0.05}
               step={0.005}
-              value={margin}
-              onChange={(e) => setMargin(Number(e.target.value))}
+              value={activeMargin}
+              onChange={(e) => setActiveMargin(Number(e.target.value))}
               className="w-full accent-teal-600"
             />
             <p className="text-[11px] text-slate-500 mt-1">
@@ -357,12 +492,17 @@ export const CameraSetupPage: React.FC = () => {
           </div>
 
           <VirtualLineCanvas
-            imageUrl={previewUrl}
-            calibration={calibration}
+            imageUrl={sourceType === "WEBCAM" ? webcamPreviewStreamUrl : previewUrl}
+            calibration={activeCalibration}
             editable={true}
-            hysteresisMargin={margin}
-            onChange={setCalibration}
-            emptyLabel="Upload a video file to preview the gate frame here, or drag the line using normalized coordinates."
+            hysteresisMargin={activeMargin}
+            onChange={setActiveCalibration}
+            onImageError={sourceType === "WEBCAM" ? () => void handleWebcamPreviewError() : undefined}
+            emptyLabel={
+              sourceType === "WEBCAM"
+                ? "Connect or allow access to your laptop camera to see the live preview here, then drag the line and click Save."
+                : "Upload a video file to preview the gate frame here, or drag the line using normalized coordinates."
+            }
           />
         </div>
       </div>

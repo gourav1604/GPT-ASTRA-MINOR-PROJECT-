@@ -7,7 +7,7 @@ from urllib.parse import urlparse, urlunparse
 
 import bcrypt
 import jwt
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Query, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.config import settings
@@ -59,6 +59,15 @@ def decode_access_token(token: str) -> dict:
         ) from exc
 
 
+def _user_from_jwt(raw_token: str) -> UserOut:
+    payload = decode_access_token(raw_token)
+    username = payload.get("sub")
+    role = payload.get("role")
+    if not username or role not in ("admin", "user"):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Malformed auth token.")
+    return UserOut(username=username, role=role)
+
+
 def get_current_user(
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
 ) -> UserOut:
@@ -68,13 +77,22 @@ def get_current_user(
             detail="Authentication required. Please sign in.",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    return _user_from_jwt(credentials.credentials)
 
-    payload = decode_access_token(credentials.credentials)
-    username = payload.get("sub")
-    role = payload.get("role")
-    if not username or role not in ("admin", "user"):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Malformed auth token.")
-    return UserOut(username=username, role=role)
+
+def get_stream_user(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(bearer_scheme),
+    token: Optional[str] = Query(default=None),
+) -> UserOut:
+    if credentials is not None and credentials.scheme.lower() == "bearer":
+        return _user_from_jwt(credentials.credentials)
+    if token:
+        return _user_from_jwt(token)
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Authentication required. Please sign in.",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
 
 
 def require_user_or_admin(current_user: UserOut = Depends(get_current_user)) -> UserOut:

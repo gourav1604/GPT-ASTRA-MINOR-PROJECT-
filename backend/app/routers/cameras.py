@@ -42,7 +42,7 @@ def _config_to_out(cfg: CameraConfig) -> CameraConfigOut:
     return CameraConfigOut(
         source_type=cfg.source_type,  # type: ignore[arg-type]
         masked_source_uri=masked_source_label(cfg),
-        has_source_configured=bool(cfg.source_uri),
+        has_source_configured=True if cfg.source_type == "WEBCAM" else bool(cfg.source_uri),
         line_x1=cfg.line_x1,
         line_y1=cfg.line_y1,
         line_x2=cfg.line_x2,
@@ -50,6 +50,14 @@ def _config_to_out(cfg: CameraConfig) -> CameraConfigOut:
         inside_ref_x=cfg.inside_ref_x,
         inside_ref_y=cfg.inside_ref_y,
         hysteresis_margin=cfg.hysteresis_margin,
+        camera_index=cfg.camera_index,
+        webcam_line_x1=cfg.webcam_line_x1,
+        webcam_line_y1=cfg.webcam_line_y1,
+        webcam_line_x2=cfg.webcam_line_x2,
+        webcam_line_y2=cfg.webcam_line_y2,
+        webcam_inside_ref_x=cfg.webcam_inside_ref_x,
+        webcam_inside_ref_y=cfg.webcam_inside_ref_y,
+        webcam_hysteresis_margin=cfg.webcam_hysteresis_margin,
     )
 
 
@@ -63,6 +71,15 @@ def _validate_line(cfg: CameraConfig) -> None:
             inside_ref_x=cfg.inside_ref_x,
             inside_ref_y=cfg.inside_ref_y,
             hysteresis_margin=cfg.hysteresis_margin,
+        )
+        VirtualLineConfig(
+            x1=cfg.webcam_line_x1,
+            y1=cfg.webcam_line_y1,
+            x2=cfg.webcam_line_x2,
+            y2=cfg.webcam_line_y2,
+            inside_ref_x=cfg.webcam_inside_ref_x,
+            inside_ref_y=cfg.webcam_inside_ref_y,
+            hysteresis_margin=cfg.webcam_hysteresis_margin,
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
@@ -106,6 +123,23 @@ def update_camera(
         cfg.inside_ref_y = payload.inside_ref_y
     if payload.hysteresis_margin is not None:
         cfg.hysteresis_margin = payload.hysteresis_margin
+
+    if payload.camera_index is not None:
+        cfg.camera_index = payload.camera_index
+    if payload.webcam_line_x1 is not None:
+        cfg.webcam_line_x1 = payload.webcam_line_x1
+    if payload.webcam_line_y1 is not None:
+        cfg.webcam_line_y1 = payload.webcam_line_y1
+    if payload.webcam_line_x2 is not None:
+        cfg.webcam_line_x2 = payload.webcam_line_x2
+    if payload.webcam_line_y2 is not None:
+        cfg.webcam_line_y2 = payload.webcam_line_y2
+    if payload.webcam_inside_ref_x is not None:
+        cfg.webcam_inside_ref_x = payload.webcam_inside_ref_x
+    if payload.webcam_inside_ref_y is not None:
+        cfg.webcam_inside_ref_y = payload.webcam_inside_ref_y
+    if payload.webcam_hysteresis_margin is not None:
+        cfg.webcam_hysteresis_margin = payload.webcam_hysteresis_margin
 
     _validate_line(cfg)
     save_camera_config(cfg)
