@@ -7,7 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.models import BusEvent
-from app.services.time_utils import format_event_date, format_event_time_12h
+from app.services.time_utils import format_event_date, format_event_time_12h, now_in_configured_tz
 
 
 @pytest.mark.parametrize(
@@ -75,9 +75,45 @@ def test_events_api_listing_date_filter_and_admin_clear(
     assert len(res_filtered.json()) == 1
     assert res_filtered.json()[0]["date"] == "08 Dec 2026"
 
+    # CSV Export (filtered & full) uses 12-hour times and downloads cleanly
+    csv_resp = client.get("/api/events/export?date=2026-12-08", headers=user_headers)
+    assert csv_resp.status_code == 200
+    assert "text/csv" in csv_resp.headers.get("content-type", "")
+    assert 'filename="bus_events_2026-12-08.csv"' in csv_resp.headers.get("content-disposition", "")
+    csv_text = csv_resp.content.decode("utf-8-sig")
+    assert "No.,Event,Date,Time,Snapshot" in csv_text
+    assert "1,Exited,08 Dec 2026,10:09 PM,None" in csv_text
+
+    # Snapshot missing returns 404 cleanly
+    assert client.get(f"/api/events/{rows[0]['id']}/snapshot", headers=user_headers).status_code == 404
+
+    # Summary reflects today's counts accurately
+    today_now = now_in_configured_tz()
+    db_today = SessionLocal()
+    try:
+        db_today.add(
+            BusEvent(
+                event_type="ENTRY",
+                occurred_at=today_now,
+                event_date=format_event_date(today_now),
+                event_time=format_event_time_12h(today_now),
+            )
+        )
+        db_today.commit()
+    finally:
+        db_today.close()
+
+    sum_resp = client.get("/api/events/summary", headers=user_headers)
+    assert sum_resp.status_code == 200
+    sdata = sum_resp.json()
+    assert sdata["entries_today"] == 1
+    assert sdata["exits_today"] == 0
+    assert sdata["total_today"] == 1
+    assert sdata["inside_now"] == 1
+
     # User cannot clear logs; admin can
     assert client.delete("/api/events", headers=user_headers).status_code == 403
     del_resp = client.delete("/api/events", headers=admin_headers)
     assert del_resp.status_code == 200
-    assert del_resp.json()["deleted"] == 2
+    assert del_resp.json()["deleted"] == 3
     assert client.get("/api/events", headers=user_headers).json() == []

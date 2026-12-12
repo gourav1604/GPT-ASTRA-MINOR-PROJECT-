@@ -62,6 +62,10 @@ class Settings(BaseSettings):
         return self.data_path / "uploads"
 
     @property
+    def snapshots_path(self) -> Path:
+        return self.data_path / "snapshots"
+
+    @property
     def camera_config_path(self) -> Path:
         return self.data_path / "camera_config.json"
 

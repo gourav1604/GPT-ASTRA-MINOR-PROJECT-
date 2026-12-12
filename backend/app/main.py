@@ -18,9 +18,10 @@ from app.services.video_processor import camera_runner, live_runner
 async def lifespan(_app: FastAPI):
     settings.data_path.mkdir(parents=True, exist_ok=True)
     settings.uploads_path.mkdir(parents=True, exist_ok=True)
+    settings.snapshots_path.mkdir(parents=True, exist_ok=True)
     settings.models_path.mkdir(parents=True, exist_ok=True)
 
-    db_module.Base.metadata.create_all(bind=db_module.engine)
+    db_module.ensure_bus_events_schema(db_module.engine)
     # Warm bcrypt seed accounts from .env
     get_seed_accounts()
     try:

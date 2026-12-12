@@ -232,6 +232,8 @@ def _process_frame_step(
         tracked_objects=tracked,
         video_time_sec=video_time_sec,
         db=db,
+        frame_bgr=work_frame,
+        snapshots_dir=settings.snapshots_path,
     )
     return work_frame, tracked, new_events
 

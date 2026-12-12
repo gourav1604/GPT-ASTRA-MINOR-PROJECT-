@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Generator
 
-from sqlalchemy import create_engine, event
+from sqlalchemy import create_engine, event, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
@@ -37,6 +37,15 @@ def build_engine(database_url: str | None = None) -> Engine:
 
 engine = build_engine()
 SessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False, class_=Session)
+
+
+def ensure_bus_events_schema(target_engine: Engine) -> None:
+    """Create bus_events and safely add newer optional columns on existing SQLite DBs."""
+    Base.metadata.create_all(bind=target_engine)
+    with target_engine.begin() as conn:
+        cols = {row[1] for row in conn.execute(text("PRAGMA table_info(bus_events)")).fetchall()}
+        if cols and "snapshot_path" not in cols:
+            conn.execute(text("ALTER TABLE bus_events ADD COLUMN snapshot_path VARCHAR(255)"))
 
 
 def get_db() -> Generator[Session, None, None]:

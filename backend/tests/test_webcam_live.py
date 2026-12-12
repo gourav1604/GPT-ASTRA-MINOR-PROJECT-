@@ -142,6 +142,12 @@ def test_webcam_entry_exit_and_stop_releases_camera(
         assert types == {"ENTRY", "EXIT"}
         for r in rows:
             assert _TIME_12H_RE.match(r["time"]), f"Expected 12-hour time string, got {r['time']}"
+            assert r["has_snapshot"] is True
+            assert r["snapshot_url"] == f"/api/events/{r['id']}/snapshot"
+            snap_resp = client.get(r["snapshot_url"], headers=user_headers)
+            assert snap_resp.status_code == 200
+            assert snap_resp.headers.get("content-type") == "image/jpeg"
+            assert snap_resp.content[:2] == b"\xff\xd8"
 
         assert observed_widths and all(w <= 640 for w in observed_widths)
 

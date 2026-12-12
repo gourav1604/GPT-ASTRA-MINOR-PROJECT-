@@ -17,6 +17,16 @@ export interface BusEventItem {
   label: "Entered" | "Exited";
   date: string;
   time: string;
+  has_snapshot: boolean;
+  snapshot_url: string | null;
+}
+
+export interface EventSummary {
+  date: string;
+  entries_today: number;
+  exits_today: number;
+  total_today: number;
+  inside_now: number;
 }
 
 export interface CameraConfig {

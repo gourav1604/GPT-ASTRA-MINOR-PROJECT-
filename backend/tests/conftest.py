@@ -16,7 +16,7 @@ os.environ["APP_ENV"] = "test"
 
 from app import database as db_module
 from app.config import settings
-from app.database import Base, build_engine, get_db
+from app.database import Base, build_engine, ensure_bus_events_schema, get_db
 from app.main import app
 
 
@@ -28,6 +28,7 @@ def test_env(tmp_path: Path, monkeypatch):
     data_dir = tmp_path / "data"
     models_dir = tmp_path / "models"
     (data_dir / "uploads").mkdir(parents=True, exist_ok=True)
+    (data_dir / "snapshots").mkdir(parents=True, exist_ok=True)
     models_dir.mkdir(parents=True, exist_ok=True)
 
     monkeypatch.setattr(settings, "APP_ENV", "test")
@@ -43,7 +44,7 @@ def test_env(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(db_module, "engine", test_engine)
     monkeypatch.setattr(db_module, "SessionLocal", TestSessionLocal)
 
-    Base.metadata.create_all(bind=test_engine)
+    ensure_bus_events_schema(test_engine)
 
     def _override_get_db():
         session = TestSessionLocal()

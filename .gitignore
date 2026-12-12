@@ -17,6 +17,8 @@ backend/data/camera_config.json
 backend/data/.ultralytics/
 backend/data/uploads/*
 !backend/data/uploads/.gitkeep
+backend/data/snapshots/*
+!backend/data/snapshots/.gitkeep
 backend/models/*.pt
 !backend/models/.gitkeep
 

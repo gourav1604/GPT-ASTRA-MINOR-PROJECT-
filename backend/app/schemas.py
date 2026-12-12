@@ -27,6 +27,16 @@ class BusEventOut(BaseModel):
     label: Literal["Entered", "Exited"]
     date: str
     time: str
+    has_snapshot: bool = False
+    snapshot_url: Optional[str] = None
+
+
+class EventSummaryOut(BaseModel):
+    date: str
+    entries_today: int
+    exits_today: int
+    total_today: int
+    inside_now: int
 
 
 class CameraConfigOut(BaseModel):
