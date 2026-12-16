@@ -238,6 +238,11 @@ def _process_frame_step(
     return work_frame, tracked, new_events
 
 
+def _update_ema_fps(prev_fps: float, dt: float) -> float:
+    inst_fps = 1.0 / max(1e-3, dt)
+    return inst_fps if prev_fps <= 0.0 else (0.7 * prev_fps + 0.3 * inst_fps)
+
+
 def _tracks_to_payload(tracked: list, fw: int, fh: int) -> List[Dict[str, Any]]:
     w_denom = max(fw, 1)
     h_denom = max(fh, 1)
@@ -340,6 +345,10 @@ class SingleCameraRunner:
         self._processed_frames: int = 0
         self._total_frames: int = 0
         self._progress_pct: float = 0.0
+        self._fps: float = 0.0
+        self._suppressed_duplicates: int = 0
+        self._event_seq: int = 0
+        self._last_event_type: Optional[str] = None
         self._active_tracks: List[Dict[str, Any]] = []
         self._last_event_text: Optional[str] = None
         self._error_message: Optional[str] = None
@@ -373,6 +382,9 @@ class SingleCameraRunner:
             self._processed_frames = 0
             self._total_frames = 0
             self._progress_pct = 0.0
+            self._fps = 0.0
+            self._suppressed_duplicates = 0
+            self._last_event_type = None
             self._active_tracks = []
             self._last_event_text = None
             self._error_message = None
@@ -407,6 +419,10 @@ class SingleCameraRunner:
                 "processed_frames": self._processed_frames,
                 "total_frames": self._total_frames,
                 "progress_pct": round(self._progress_pct, 1),
+                "fps": round(self._fps, 1),
+                "suppressed_duplicates": self._suppressed_duplicates,
+                "event_seq": self._event_seq,
+                "last_event_type": self._last_event_type,
                 "line_x1": cfg.line_x1,
                 "line_y1": cfg.line_y1,
                 "line_x2": cfg.line_x2,
@@ -442,6 +458,9 @@ class SingleCameraRunner:
             self._processed_frames = 0
             self._total_frames = 0
             self._progress_pct = 0.0
+            self._fps = 0.0
+            self._suppressed_duplicates = 0
+            self._last_event_type = None
             self._active_tracks = []
             self._last_event_text = None
             self._error_message = None
@@ -507,8 +526,13 @@ class SingleCameraRunner:
                     self._total_frames = total_frames
 
                 frame_stride = max(1, settings.FRAME_STRIDE)
+                max_width = max(160, int(settings.LIVE_MAX_WIDTH))
                 frame_idx = 0
                 last_render = 0.0
+                last_tick = time.perf_counter()
+                ema_fps = 0.0
+                flash_until = 0.0
+                flash_dir: Optional[str] = None
 
                 while not self._cancel_ev.is_set():
                     ok, frame = cap.read()
@@ -525,13 +549,22 @@ class SingleCameraRunner:
                             engine=engine,
                             video_time_sec=frame_idx / fps,
                             db=db,
-                            max_width=0,
+                            max_width=max_width,
                         )
                         fh, fw = work_frame.shape[:2]
 
-                        now_wall = time.perf_counter()
-                        if frame_idx == 0 or (now_wall - last_render) >= 0.25 or new_events:
-                            annotated = _render_frame(work_frame, tracked, line_cfg)
+                        now_tick = time.perf_counter()
+                        ema_fps = _update_ema_fps(ema_fps, now_tick - last_tick)
+                        last_tick = now_tick
+
+                        if new_events:
+                            flash_dir = new_events[-1].event_type
+                            flash_until = now_tick + 1.5
+
+                        active_flash = flash_dir if now_tick <= flash_until else None
+
+                        if frame_idx == 0 or (now_tick - last_render) >= 0.25 or new_events:
+                            annotated = _render_frame(work_frame, tracked, line_cfg, flash_direction=active_flash)
                             ok_enc, buf = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 82])
                             tracks_payload = _tracks_to_payload(tracked, fw, fh)
                             pct = (
@@ -545,16 +578,23 @@ class SingleCameraRunner:
                                     self._frame_seq += 1
                                 self._processed_frames = frame_idx + 1
                                 self._progress_pct = pct
+                                self._fps = ema_fps
+                                self._suppressed_duplicates = engine.suppressed_duplicates_total
                                 self._active_tracks = tracks_payload
+                                if new_events:
+                                    self._event_seq += 1
+                                    self._last_event_type = new_events[-1].event_type
                                 if engine.last_event_text:
                                     self._last_event_text = engine.last_event_text
-                            last_render = now_wall
+                            last_render = now_tick
 
                     frame_idx += 1
 
                 with self._lock:
                     self._running = False
                     self._active_tracks = []
+                    self._suppressed_duplicates = engine.suppressed_duplicates_total
+                    self._fps = ema_fps
                     if self._cancel_ev.is_set():
                         self._status = "STOPPED"
                     else:
@@ -585,12 +625,28 @@ class SingleCameraRunner:
                 db.close()
 
 
-def _render_frame(frame_bgr: np.ndarray, tracked, line_cfg: VirtualLineConfig) -> np.ndarray:
+def _render_frame(
+    frame_bgr: np.ndarray,
+    tracked,
+    line_cfg: VirtualLineConfig,
+    flash_direction: Optional[str] = None,
+) -> np.ndarray:
     img = frame_bgr.copy()
     fh, fw = img.shape[:2]
     p1 = (int(line_cfg.x1 * fw), int(line_cfg.y1 * fh))
     p2 = (int(line_cfg.x2 * fw), int(line_cfg.y2 * fh))
-    cv2.line(img, p1, p2, (20, 184, 166), 3)
+
+    if flash_direction == "ENTRY":
+        line_color = (129, 185, 16)
+        line_thickness = 5
+    elif flash_direction == "EXIT":
+        line_color = (68, 68, 239)
+        line_thickness = 5
+    else:
+        line_color = (20, 184, 166)
+        line_thickness = 3
+
+    cv2.line(img, p1, p2, line_color, line_thickness)
 
     rx, ry = int(line_cfg.inside_ref_x * fw), int(line_cfg.inside_ref_y * fh)
     cv2.circle(img, (rx, ry), 6, (16, 185, 129), -1)
@@ -611,6 +667,13 @@ def _render_frame(frame_bgr: np.ndarray, tracked, line_cfg: VirtualLineConfig) -
             2,
             cv2.LINE_AA,
         )
+
+    if flash_direction in ("ENTRY", "EXIT"):
+        cv2.rectangle(img, (0, 0), (fw - 1, fh - 1), line_color, 4)
+        pill_text = "BUS ENTERED!" if flash_direction == "ENTRY" else "BUS EXITED!"
+        cv2.rectangle(img, (max(8, fw - 175), 8), (fw - 8, 36), line_color, -1)
+        cv2.putText(img, pill_text, (max(14, fw - 165), 27), cv2.FONT_HERSHEY_SIMPLEX, 0.56, (255, 255, 255), 2, cv2.LINE_AA)
+
     return img
 
 
@@ -635,6 +698,9 @@ class LiveWebcamRunner:
         self._fps: float = 0.0
         self._processed_frames: int = 0
         self._frame_seq: int = 0
+        self._suppressed_duplicates: int = 0
+        self._event_seq: int = 0
+        self._last_event_type: Optional[str] = None
         self._frame_jpeg: Optional[bytes] = None
         self._active_tracks: List[Dict[str, Any]] = []
         self._last_event_text: Optional[str] = None
@@ -702,6 +768,9 @@ class LiveWebcamRunner:
                 "fps": round(self._fps, 1),
                 "processed_frames": self._processed_frames,
                 "frame_seq": self._frame_seq,
+                "suppressed_duplicates": self._suppressed_duplicates,
+                "event_seq": self._event_seq,
+                "last_event_type": self._last_event_type,
                 "line_x1": cfg.webcam_line_x1,
                 "line_y1": cfg.webcam_line_y1,
                 "line_x2": cfg.webcam_line_x2,
@@ -781,6 +850,8 @@ class LiveWebcamRunner:
             self._camera_index = target_idx
             self._fps = 0.0
             self._processed_frames = 0
+            self._suppressed_duplicates = 0
+            self._last_event_type = None
             self._active_tracks = []
             self._last_event_text = None
             self._error_message = None
@@ -880,6 +951,8 @@ class LiveWebcamRunner:
         last_consumed_ts = -1.0
         ema_fps = 0.0
         last_tick = started_wall
+        flash_until = 0.0
+        flash_dir: Optional[str] = None
 
         try:
             while not self._stop_ev.is_set():
@@ -895,7 +968,7 @@ class LiveWebcamRunner:
 
                 frame, captured_at = raw_entry
                 last_consumed_ts = captured_at
-                work_frame, tracked, _new_events = _process_frame_step(
+                work_frame, tracked, new_events = _process_frame_step(
                     frame=frame,
                     detector=detector,
                     tracker=tracker,
@@ -905,14 +978,18 @@ class LiveWebcamRunner:
                     max_width=max_width,
                 )
                 fh, fw = work_frame.shape[:2]
-                annotated = _render_frame(work_frame, tracked, line_cfg)
+
+                now_done = time.monotonic()
+                if new_events:
+                    flash_dir = new_events[-1].event_type
+                    flash_until = now_done + 1.5
+                active_flash = flash_dir if now_done <= flash_until else None
+
+                annotated = _render_frame(work_frame, tracked, line_cfg, flash_direction=active_flash)
                 ok_enc, buf = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 80])
                 tracks_payload = _tracks_to_payload(tracked, fw, fh)
 
-                now_done = time.monotonic()
-                dt = max(1e-3, now_done - last_tick)
-                inst_fps = 1.0 / dt
-                ema_fps = inst_fps if ema_fps == 0.0 else (0.7 * ema_fps + 0.3 * inst_fps)
+                ema_fps = _update_ema_fps(ema_fps, now_done - last_tick)
                 last_tick = now_done
 
                 with self._lock:
@@ -921,7 +998,11 @@ class LiveWebcamRunner:
                         self._frame_seq += 1
                     self._processed_frames += 1
                     self._fps = ema_fps
+                    self._suppressed_duplicates = engine.suppressed_duplicates_total
                     self._active_tracks = tracks_payload
+                    if new_events:
+                        self._event_seq += 1
+                        self._last_event_type = new_events[-1].event_type
                     if engine.last_event_text:
                         self._last_event_text = engine.last_event_text
                     self._frame_cond.notify_all()

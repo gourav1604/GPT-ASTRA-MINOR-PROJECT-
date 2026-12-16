@@ -19,6 +19,7 @@ interface Props {
   onImageError?: () => void;
   tracks?: TrackBox[];
   lastEventText?: string | null;
+  flashType?: "ENTRY" | "EXIT" | null;
   emptyLabel?: string;
 }
 
@@ -33,6 +34,7 @@ export const VirtualLineCanvas: React.FC<Props> = ({
   onImageError,
   tracks = [],
   lastEventText,
+  flashType = null,
   emptyLabel = "No video frame available yet. Ask an admin to upload a video or set an RTSP stream in Camera Setup.",
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -69,10 +71,19 @@ export const VirtualLineCanvas: React.FC<Props> = ({
     ny = -ny;
   }
 
+  const frameRingClass =
+    flashType === "ENTRY"
+      ? "border-emerald-400 ring-4 ring-emerald-400/50"
+      : flashType === "EXIT"
+      ? "border-rose-500 ring-4 ring-rose-500/50"
+      : "border-slate-700";
+  const lineStroke =
+    flashType === "ENTRY" ? "#10B981" : flashType === "EXIT" ? "#EF4444" : "#14B8A6";
+
   return (
     <div
       ref={containerRef}
-      className="relative w-full aspect-[16/10] bg-slate-900 rounded-xl overflow-hidden border border-slate-700 select-none"
+      className={`relative w-full aspect-[16/10] bg-slate-900 rounded-xl overflow-hidden border select-none transition-all duration-150 ${frameRingClass}`}
     >
       {imageUrl ? (
         <img
@@ -122,8 +133,8 @@ export const VirtualLineCanvas: React.FC<Props> = ({
           y1={calibration.line_y1 * 625}
           x2={calibration.line_x2 * 1000}
           y2={calibration.line_y2 * 625}
-          stroke="#14B8A6"
-          strokeWidth="4"
+          stroke={lineStroke}
+          strokeWidth={flashType ? "6" : "4"}
           strokeDasharray="12 8"
         />
 

@@ -109,6 +109,10 @@ class MonitorStatusOut(BaseModel):
     processed_frames: int = 0
     total_frames: int = 0
     progress_pct: float = 0.0
+    fps: float = 0.0
+    suppressed_duplicates: int = 0
+    event_seq: int = 0
+    last_event_type: Optional[Literal["ENTRY", "EXIT"]] = None
     line_x1: float
     line_y1: float
     line_x2: float
@@ -133,6 +137,9 @@ class LiveStatusOut(BaseModel):
     fps: float = 0.0
     processed_frames: int = 0
     frame_seq: int = 0
+    suppressed_duplicates: int = 0
+    event_seq: int = 0
+    last_event_type: Optional[Literal["ENTRY", "EXIT"]] = None
     line_x1: float
     line_y1: float
     line_x2: float

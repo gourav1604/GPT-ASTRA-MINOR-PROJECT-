@@ -75,6 +75,10 @@ export interface MonitorStatus {
   processed_frames: number;
   total_frames: number;
   progress_pct: number;
+  fps: number;
+  suppressed_duplicates: number;
+  event_seq: number;
+  last_event_type: "ENTRY" | "EXIT" | null;
   line_x1: number;
   line_y1: number;
   line_x2: number;
@@ -94,6 +98,9 @@ export interface LiveStatus {
   fps: number;
   processed_frames: number;
   frame_seq: number;
+  suppressed_duplicates: number;
+  event_seq: number;
+  last_event_type: "ENTRY" | "EXIT" | null;
   line_x1: number;
   line_y1: number;
   line_x2: number;

@@ -153,7 +153,19 @@ def test_webcam_entry_exit_and_stop_releases_camera(
 
         st_resp = client.get("/api/live/status", headers=user_headers)
         assert st_resp.status_code == 200
-        assert st_resp.json()["last_event_text"].startswith("Last: Bus ")
+        st_data = st_resp.json()
+        assert st_data["last_event_text"].startswith("Last: Bus ")
+        assert st_data["event_seq"] >= 2
+        assert st_data["last_event_type"] in ("ENTRY", "EXIT")
+        assert st_data["fps"] > 0.0
+        assert "suppressed_duplicates" in st_data
+
+        mon_resp = client.get("/api/monitor/status", headers=user_headers)
+        assert mon_resp.status_code == 200
+        mon_data = mon_resp.json()
+        assert "suppressed_duplicates" in mon_data
+        assert "event_seq" in mon_data
+        assert "fps" in mon_data
 
         stop_resp = client.post("/api/live/stop", headers=admin_headers)
         assert stop_resp.status_code == 200
