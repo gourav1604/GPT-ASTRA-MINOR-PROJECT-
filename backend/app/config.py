@@ -43,6 +43,9 @@ class Settings(BaseSettings):
     LIVE_MAX_WIDTH: int = 640
     LIVE_TARGET_FPS: int = 12
     LIVE_CONF_THRESHOLD: float = 0.35
+    PHONE_HTTPS_ENABLED: bool = True
+    PHONE_HTTPS_PORT: int = 8443
+    PHONE_NO_FRAME_TIMEOUT_SEC: float = 5.0
 
     CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:8080"
 
@@ -64,6 +67,10 @@ class Settings(BaseSettings):
     @property
     def snapshots_path(self) -> Path:
         return self.data_path / "snapshots"
+
+    @property
+    def certs_path(self) -> Path:
+        return self.data_path / "certs"
 
     @property
     def camera_config_path(self) -> Path:

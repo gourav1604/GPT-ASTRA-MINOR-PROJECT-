@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import socket
 import sys
 import threading
@@ -16,10 +17,11 @@ import numpy as np
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import settings
-from app.security import mask_rtsp_url
+from app.security import mask_rtsp_url, validate_camera_stream_url
 from app.services.detector import ModelWeightsMissingError, YOLO11BusDetector
 from app.services.event_engine import CrossingEventEngine
 from app.services.geometry import VirtualLineConfig
+from app.services.phone_ssl import get_lan_ipv4_addresses, phone_https_server
 from app.services.tracker import BusTracker
 
 
@@ -30,14 +32,24 @@ ERR_CAMERA_BLOCKED = (
 )
 ERR_CAMERA_TIMEOUT = "Camera stopped sending video."
 
+ERR_PHONE_TIMEOUT = "Phone camera stopped sending video."
+ERR_PHONE_URL_MISSING = "No phone IP stream URL configured. Enter the stream URL in Camera Setup first."
+ERR_PHONE_STREAM_UNREACHABLE = (
+    "Unable to connect to phone IP stream. Check the URL, phone app, and Wi-Fi connection."
+)
+
 
 class WebcamOpenError(RuntimeError):
     """Plain-language failure raised when opening or reading the laptop webcam."""
 
 
+class PhoneStreamError(RuntimeError):
+    """Plain-language failure raised when opening or reading a phone IP stream."""
+
+
 @dataclass
 class CameraConfig:
-    source_type: str = "RECORDED_VIDEO"  # RECORDED_VIDEO | RTSP | WEBCAM
+    source_type: str = "RECORDED_VIDEO"  # RECORDED_VIDEO | RTSP | WEBCAM | PHONE_CAMERA
     source_uri: Optional[str] = None
     line_x1: float = 0.10
     line_y1: float = 0.55
@@ -54,6 +66,20 @@ class CameraConfig:
     webcam_inside_ref_x: float = 0.50
     webcam_inside_ref_y: float = 0.85
     webcam_hysteresis_margin: float = 0.025
+    phone_mode: str = "BROWSER"  # BROWSER | STREAM_URL
+    phone_stream_url: Optional[str] = None
+    phone_key: str = ""
+    phone_line_x1: float = 0.10
+    phone_line_y1: float = 0.55
+    phone_line_x2: float = 0.90
+    phone_line_y2: float = 0.55
+    phone_inside_ref_x: float = 0.50
+    phone_inside_ref_y: float = 0.85
+    phone_hysteresis_margin: float = 0.025
+
+
+def _generate_phone_key() -> str:
+    return secrets.token_urlsafe(12)
 
 
 def load_camera_config() -> CameraConfig:
@@ -63,22 +89,40 @@ def load_camera_config() -> CameraConfig:
             raw = json.loads(path.read_text(encoding="utf-8"))
             defaults = asdict(CameraConfig())
             defaults.update({k: v for k, v in raw.items() if k in defaults})
-            return CameraConfig(**defaults)
+            cfg = CameraConfig(**defaults)
+            if not cfg.phone_key:
+                cfg.phone_key = _generate_phone_key()
+                save_camera_config(cfg)
+            return cfg
         except (OSError, json.JSONDecodeError, TypeError):
             pass
-    return CameraConfig()
+    cfg = CameraConfig(phone_key=_generate_phone_key())
+    save_camera_config(cfg)
+    return cfg
 
 
 def save_camera_config(cfg: CameraConfig) -> CameraConfig:
+    if not cfg.phone_key:
+        cfg.phone_key = _generate_phone_key()
     path = settings.camera_config_path
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(asdict(cfg), indent=2), encoding="utf-8")
     return cfg
 
 
+def rotate_phone_key() -> CameraConfig:
+    cfg = load_camera_config()
+    cfg.phone_key = _generate_phone_key()
+    return save_camera_config(cfg)
+
+
 def masked_source_label(cfg: CameraConfig) -> Optional[str]:
     if cfg.source_type == "WEBCAM":
         return f"Laptop camera #{cfg.camera_index}"
+    if cfg.source_type == "PHONE_CAMERA":
+        if cfg.phone_mode == "STREAM_URL":
+            return mask_rtsp_url(cfg.phone_stream_url) or "Phone IP Stream"
+        return "Phone browser camera"
     if not cfg.source_uri:
         return None
     if cfg.source_type == "RTSP":
@@ -448,7 +492,7 @@ class SingleCameraRunner:
         sf = session_factory or db_module.SessionLocal
 
         with self._lock:
-            if self._running or live_runner.is_running():
+            if self._running or live_runner.is_running() or phone_runner.is_running():
                 raise RuntimeError("Another detection source is already running. Stop it first.")
             self._cancel_ev.clear()
             self._running = True
@@ -732,7 +776,7 @@ class LiveWebcamRunner:
     def acquire_preview_capture(self, camera_index: int):
         """Claim webcam exclusively for idle Camera Setup preview."""
         with self._preview_lock:
-            if self.is_running() or camera_runner.is_running():
+            if self.is_running() or camera_runner.is_running() or phone_runner.is_running():
                 raise RuntimeError("Another detection source is currently running.")
             self.stop_preview()
             cap = open_verified_webcam(camera_index)
@@ -795,8 +839,8 @@ class LiveWebcamRunner:
     ) -> Dict[str, Any]:
         from app import database as db_module
 
-        if camera_runner.is_running():
-            raise RuntimeError("Video/RTSP detection is already running. Stop it first.")
+        if camera_runner.is_running() or phone_runner.is_running():
+            raise RuntimeError("Another detection source is already running. Stop it first.")
 
         with self._lock:
             if self._running:
@@ -1024,5 +1068,560 @@ class LiveWebcamRunner:
             db.close()
 
 
+def _open_phone_stream_capture(stream_url: str) -> cv2.VideoCapture:
+    """Open an HTTP/HTTPS MJPEG or RTSP/RTSPS phone camera stream without credentials in errors."""
+    parsed = urlparse(stream_url)
+    scheme = (parsed.scheme or "").lower()
+    is_rtsp = scheme in {"rtsp", "rtsps"}
+    if is_rtsp:
+        os.environ.setdefault("OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp|stimeout;4000000")
+    try:
+        cap = cv2.VideoCapture(
+            stream_url,
+            cv2.CAP_FFMPEG,
+            [
+                cv2.CAP_PROP_OPEN_TIMEOUT_MSEC,
+                4000,
+                cv2.CAP_PROP_READ_TIMEOUT_MSEC,
+                4000,
+            ],
+        )
+    except Exception:
+        cap = cv2.VideoCapture(stream_url)
+    if cap is None or not cap.isOpened():
+        if cap is not None:
+            try:
+                cap.release()
+            except Exception:
+                pass
+        raise PhoneStreamError(ERR_PHONE_STREAM_UNREACHABLE)
+    return cap
+
+
+def test_phone_stream_url(raw_url: str) -> tuple[bool, str, str]:
+    """Validate and probe a phone IP stream URL for at least one decodable video frame."""
+    validated = validate_camera_stream_url(raw_url)
+    masked = mask_rtsp_url(validated) or validated
+    parsed = urlparse(validated)
+    host = parsed.hostname
+    scheme = (parsed.scheme or "").lower()
+    default_port = 443 if scheme == "https" else 80 if scheme == "http" else 322 if scheme == "rtsps" else 554
+    port = parsed.port or default_port
+    if not host:
+        return False, masked, "Invalid stream URL: missing host."
+    try:
+        with socket.create_connection((host, port), timeout=2.5):
+            pass
+    except OSError:
+        return (
+            False,
+            masked,
+            f"Unable to reach phone stream '{masked}' at {host}:{port}. Verify Wi-Fi and app status.",
+        )
+
+    try:
+        cap = _open_phone_stream_capture(validated)
+    except PhoneStreamError as exc:
+        return False, masked, str(exc)
+
+    try:
+        ok, frame = cap.read()
+        if not ok or frame is None:
+            return False, masked, "Connected to phone stream, but no video frames were decoded."
+        h, w = frame.shape[:2]
+        return True, masked, f"Phone stream online ({w}x{h} frame decoded successfully)."
+    finally:
+        cap.release()
+
+
+class PhoneCameraRunner:
+    """Manages phone camera ingestion (browser JPEG push or IP camera URL) using the shared pipeline."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._cap_lock = threading.Lock()
+        self._frame_cond = threading.Condition(self._lock)
+        self._stop_ev = threading.Event()
+        self._capture_thread: Optional[threading.Thread] = None
+        self._infer_thread: Optional[threading.Thread] = None
+        self._cap = None
+
+        self._latest_raw: Optional[Tuple[np.ndarray, float]] = None
+        self._last_browser_frame_at: float = 0.0
+        self._last_stream_frame_at: float = 0.0
+        self._started_monotonic: float = 0.0
+        self._seen_frame_in_session: bool = False
+        self._running: bool = False
+        self._status: str = "IDLE"
+        self._phone_mode: str = "BROWSER"
+        self._masked_stream_url: Optional[str] = None
+        self._fps: float = 0.0
+        self._processed_frames: int = 0
+        self._frame_seq: int = 0
+        self._preview_seq: int = 0
+        self._suppressed_duplicates: int = 0
+        self._event_seq: int = 0
+        self._last_event_type: Optional[str] = None
+        self._frame_jpeg: Optional[bytes] = None
+        self._preview_jpeg: Optional[bytes] = None
+        self._active_tracks: List[Dict[str, Any]] = []
+        self._last_event_text: Optional[str] = None
+        self._error_message: Optional[str] = None
+        self._no_frame_timeout_sec: float = float(settings.PHONE_NO_FRAME_TIMEOUT_SEC)
+
+        self._preview_lock = threading.Lock()
+        self._preview_stop_ev = threading.Event()
+        self._preview_done_ev = threading.Event()
+        self._preview_done_ev.set()
+
+    def is_running(self) -> bool:
+        with self._lock:
+            return self._running
+
+    def _release_capture(self) -> None:
+        with self._cap_lock:
+            cap = self._cap
+            self._cap = None
+        if cap is not None:
+            try:
+                cap.release()
+            except Exception:
+                pass
+
+    def stop_preview(self, timeout: float = 2.5) -> None:
+        self._preview_stop_ev.set()
+        self._preview_done_ev.wait(timeout=timeout)
+
+    def acquire_stream_preview_capture(self, stream_url: str):
+        """Claim IP stream capture for idle Camera Setup preview."""
+        if self.is_running() or camera_runner.is_running() or live_runner.is_running():
+            raise RuntimeError("Another detection source is currently running.")
+        validated = validate_camera_stream_url(stream_url)
+        with self._preview_lock:
+            if self.is_running() or camera_runner.is_running() or live_runner.is_running():
+                raise RuntimeError("Another detection source is currently running.")
+            self.stop_preview()
+            cap = _open_phone_stream_capture(validated)
+            self._preview_stop_ev.clear()
+            self._preview_done_ev.clear()
+            return cap
+
+    def release_stream_preview_capture(self, cap) -> None:
+        try:
+            if cap is not None:
+                cap.release()
+        except Exception:
+            pass
+        finally:
+            self._preview_done_ev.set()
+
+    def set_error(self, message: str) -> None:
+        with self._lock:
+            self._running = False
+            self._status = "ERROR"
+            self._active_tracks = []
+            self._error_message = message
+            self._frame_cond.notify_all()
+
+    def ingest_browser_frame(self, jpeg_bytes: bytes) -> Dict[str, Any]:
+        """Accept a JPEG frame uploaded from the phone browser and wake waiting preview/inference."""
+        if not jpeg_bytes:
+            raise ValueError("Empty camera frame payload.")
+        arr = np.frombuffer(jpeg_bytes, dtype=np.uint8)
+        frame = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        if frame is None or frame.size == 0:
+            raise ValueError("Unable to decode camera frame as JPEG.")
+
+        max_width = max(160, int(settings.LIVE_MAX_WIDTH))
+        small = resize_max_width(frame, max_width)
+        now = time.monotonic()
+
+        with self._lock:
+            is_running = self._running
+            last_event = self._last_event_text
+            status_val = self._status
+            self._latest_raw = (small, now)
+            self._last_browser_frame_at = now
+            if is_running:
+                self._seen_frame_in_session = True
+
+        if not is_running:
+            ok_enc, buf = cv2.imencode(".jpg", small, [cv2.IMWRITE_JPEG_QUALITY, 78])
+            if ok_enc:
+                with self._lock:
+                    self._preview_jpeg = buf.tobytes()
+                    self._preview_seq += 1
+                    self._frame_cond.notify_all()
+        else:
+            with self._lock:
+                self._frame_cond.notify_all()
+
+        return {
+            "ok": True,
+            "running": is_running,
+            "status": status_val,
+            "last_event_text": last_event,
+        }
+
+    def wait_for_frame(self, last_seq: int, timeout: float = 0.5) -> tuple[bool, int, Optional[bytes]]:
+        with self._frame_cond:
+            if self._running and self._frame_seq <= last_seq:
+                self._frame_cond.wait(timeout=timeout)
+            return self._running, self._frame_seq, self._frame_jpeg
+
+    def wait_for_preview_frame(self, last_seq: int, timeout: float = 0.5) -> tuple[int, Optional[bytes]]:
+        with self._frame_cond:
+            if not self._running and self._preview_seq <= last_seq:
+                self._frame_cond.wait(timeout=timeout)
+            return self._preview_seq, self._preview_jpeg
+
+    def get_status(self) -> Dict[str, Any]:
+        cfg = load_camera_config()
+        now = time.monotonic()
+        https_ready = phone_https_server.is_running()
+        lan_ips = get_lan_ipv4_addresses()
+        lan_urls = (
+            [f"https://{ip}:{settings.PHONE_HTTPS_PORT}/phone?key={cfg.phone_key}" for ip in lan_ips]
+            if https_ready
+            else []
+        )
+        usb_url = f"http://localhost:8000/phone?key={cfg.phone_key}"
+
+        with self._lock:
+            mode = self._phone_mode if self._running else cfg.phone_mode
+            masked_url = (
+                self._masked_stream_url
+                if self._running
+                else (mask_rtsp_url(cfg.phone_stream_url) if cfg.phone_stream_url else None)
+            )
+            if mode == "STREAM_URL":
+                connected = bool(self._running and self._last_stream_frame_at > 0 and (now - self._last_stream_frame_at) <= 3.0)
+            else:
+                connected = bool(self._last_browser_frame_at > 0 and (now - self._last_browser_frame_at) <= 3.0)
+
+            return {
+                "running": self._running,
+                "status": self._status,
+                "phone_mode": mode,
+                "masked_stream_url": masked_url,
+                "connected": connected,
+                "https_ready": https_ready,
+                "lan_urls": lan_urls,
+                "usb_url": usb_url,
+                "pairing_key": cfg.phone_key,
+                "fps": round(self._fps, 1),
+                "processed_frames": self._processed_frames,
+                "frame_seq": self._frame_seq,
+                "suppressed_duplicates": self._suppressed_duplicates,
+                "event_seq": self._event_seq,
+                "last_event_type": self._last_event_type,
+                "line_x1": cfg.phone_line_x1,
+                "line_y1": cfg.phone_line_y1,
+                "line_x2": cfg.phone_line_x2,
+                "line_y2": cfg.phone_line_y2,
+                "inside_ref_x": cfg.phone_inside_ref_x,
+                "inside_ref_y": cfg.phone_inside_ref_y,
+                "active_tracks": list(self._active_tracks),
+                "last_event_text": self._last_event_text,
+                "error_message": self._error_message,
+            }
+
+    def start(
+        self,
+        phone_mode: Optional[str] = None,
+        stream_url: Optional[str] = None,
+        session_factory: Optional[sessionmaker[Session]] = None,
+    ) -> Dict[str, Any]:
+        from app import database as db_module
+
+        if camera_runner.is_running() or live_runner.is_running():
+            raise RuntimeError("Another detection source is already running. Stop it first.")
+
+        with self._lock:
+            if self._running:
+                raise RuntimeError("Phone camera detection is already running.")
+
+        self.stop_preview()
+
+        cfg = load_camera_config()
+        target_mode = phone_mode or cfg.phone_mode or "BROWSER"
+        if target_mode not in {"BROWSER", "STREAM_URL"}:
+            raise ValueError("Invalid phone camera mode.")
+
+        validated_url: Optional[str] = None
+        masked_url: Optional[str] = None
+        if target_mode == "STREAM_URL":
+            raw_url = (stream_url or cfg.phone_stream_url or "").strip()
+            if not raw_url:
+                raise ValueError(ERR_PHONE_URL_MISSING)
+            validated_url = validate_camera_stream_url(raw_url)
+            masked_url = mask_rtsp_url(validated_url) or validated_url
+
+        line_cfg = VirtualLineConfig(
+            x1=cfg.phone_line_x1,
+            y1=cfg.phone_line_y1,
+            x2=cfg.phone_line_x2,
+            y2=cfg.phone_line_y2,
+            inside_ref_x=cfg.phone_inside_ref_x,
+            inside_ref_y=cfg.phone_inside_ref_y,
+            hysteresis_margin=cfg.phone_hysteresis_margin,
+        )
+        sf = session_factory or db_module.SessionLocal
+
+        cap = None
+        if target_mode == "STREAM_URL":
+            try:
+                cap = _open_phone_stream_capture(validated_url or "")
+            except PhoneStreamError as exc:
+                self.set_error(str(exc))
+                raise
+
+        try:
+            detector, tracker, engine, db = _build_pipeline_components(
+                line_cfg=line_cfg,
+                conf_threshold=settings.LIVE_CONF_THRESHOLD,
+                session_factory=sf,
+            )
+        except Exception as exc:
+            if cap is not None:
+                try:
+                    cap.release()
+                except Exception:
+                    pass
+            self.set_error(str(exc))
+            raise
+
+        config_changed = cfg.source_type != "PHONE_CAMERA" or cfg.phone_mode != target_mode
+        if target_mode == "STREAM_URL" and validated_url and cfg.phone_stream_url != validated_url:
+            cfg.phone_stream_url = validated_url
+            config_changed = True
+        if config_changed:
+            cfg.source_type = "PHONE_CAMERA"
+            cfg.phone_mode = target_mode
+            save_camera_config(cfg)
+
+        if cap is not None:
+            with self._cap_lock:
+                self._cap = cap
+
+        now_start = time.monotonic()
+        with self._lock:
+            self._stop_ev.clear()
+            if target_mode == "STREAM_URL":
+                self._latest_raw = None
+            elif self._last_browser_frame_at <= 0 or (now_start - self._last_browser_frame_at) > 2.0:
+                self._latest_raw = None
+            self._started_monotonic = now_start
+            self._last_stream_frame_at = 0.0
+            self._seen_frame_in_session = (
+                target_mode == "BROWSER"
+                and self._last_browser_frame_at > 0
+                and (now_start - self._last_browser_frame_at) <= 2.0
+            )
+            self._running = True
+            self._status = "RUNNING"
+            self._phone_mode = target_mode
+            self._masked_stream_url = masked_url
+            self._fps = 0.0
+            self._processed_frames = 0
+            self._suppressed_duplicates = 0
+            self._last_event_type = None
+            self._active_tracks = []
+            self._last_event_text = None
+            self._error_message = None
+
+            if cap is not None:
+                self._capture_thread = threading.Thread(
+                    target=self._capture_loop,
+                    args=(cap,),
+                    daemon=True,
+                    name="phone-stream-capture",
+                )
+                self._capture_thread.start()
+            else:
+                self._capture_thread = None
+
+            self._infer_thread = threading.Thread(
+                target=self._inference_loop,
+                args=(target_mode, line_cfg, detector, tracker, engine, db),
+                daemon=True,
+                name="phone-infer",
+            )
+            self._infer_thread.start()
+
+        return self.get_status()
+
+    def stop(self) -> Dict[str, Any]:
+        with self._lock:
+            was_running = self._running
+            if was_running:
+                self._stop_ev.set()
+                self._frame_cond.notify_all()
+            cap_t = self._capture_thread
+            inf_t = self._infer_thread
+
+        if cap_t is not None and cap_t.is_alive() and cap_t is not threading.current_thread():
+            cap_t.join(timeout=3.0)
+        if inf_t is not None and inf_t.is_alive() and inf_t is not threading.current_thread():
+            inf_t.join(timeout=3.0)
+
+        self._release_capture()
+
+        with self._lock:
+            self._running = False
+            if was_running or self._status != "ERROR":
+                self._status = "STOPPED"
+                self._error_message = None
+            self._active_tracks = []
+            self._frame_jpeg = None
+            self._preview_jpeg = None
+            self._latest_raw = None
+            self._last_browser_frame_at = 0.0
+            self._last_stream_frame_at = 0.0
+            self._capture_thread = None
+            self._infer_thread = None
+            self._seen_frame_in_session = False
+            self._frame_cond.notify_all()
+
+        return self.get_status()
+
+    def _capture_loop(self, cap) -> None:
+        last_good = time.monotonic()
+        try:
+            while not self._stop_ev.is_set():
+                ok, frame = cap.read()
+                now = time.monotonic()
+                if ok and frame is not None:
+                    with self._lock:
+                        self._latest_raw = (frame, now)
+                        self._last_stream_frame_at = now
+                    last_good = now
+                else:
+                    if (now - last_good) >= self._no_frame_timeout_sec:
+                        self._stop_ev.set()
+                        with self._lock:
+                            self._running = False
+                            self._status = "ERROR"
+                            self._error_message = ERR_PHONE_TIMEOUT
+                            self._active_tracks = []
+                            self._frame_cond.notify_all()
+                        break
+                    time.sleep(0.02)
+        except Exception as exc:
+            self._stop_ev.set()
+            with self._lock:
+                self._running = False
+                self._status = "ERROR"
+                self._error_message = str(exc) or ERR_PHONE_TIMEOUT
+                self._active_tracks = []
+                self._frame_cond.notify_all()
+        finally:
+            self._release_capture()
+
+    def _inference_loop(
+        self,
+        mode: str,
+        line_cfg: VirtualLineConfig,
+        detector: YOLO11BusDetector,
+        tracker: BusTracker,
+        engine: CrossingEventEngine,
+        db: Session,
+    ) -> None:
+        target_fps = max(1, min(30, int(settings.LIVE_TARGET_FPS)))
+        interval = 1.0 / float(target_fps)
+        max_width = max(160, int(settings.LIVE_MAX_WIDTH))
+        started_wall = time.monotonic()
+        last_consumed_ts = -1.0
+        ema_fps = 0.0
+        last_tick = started_wall
+        flash_until = 0.0
+        flash_dir: Optional[str] = None
+        last_browser_seen = started_wall
+
+        try:
+            while not self._stop_ev.is_set():
+                loop_start = time.monotonic()
+                raw_entry: Optional[Tuple[np.ndarray, float]] = None
+                seen_browser = False
+                with self._lock:
+                    if self._latest_raw is not None and self._latest_raw[1] > last_consumed_ts:
+                        raw_entry = self._latest_raw
+                    seen_browser = self._seen_frame_in_session
+
+                if raw_entry is None:
+                    if mode == "BROWSER" and seen_browser:
+                        if (loop_start - last_browser_seen) >= self._no_frame_timeout_sec:
+                            self._stop_ev.set()
+                            with self._lock:
+                                self._running = False
+                                self._status = "ERROR"
+                                self._error_message = ERR_PHONE_TIMEOUT
+                                self._active_tracks = []
+                                self._frame_cond.notify_all()
+                            break
+                    time.sleep(0.01)
+                    continue
+
+                frame, captured_at = raw_entry
+                last_consumed_ts = captured_at
+                last_browser_seen = time.monotonic()
+
+                work_frame, tracked, new_events = _process_frame_step(
+                    frame=frame,
+                    detector=detector,
+                    tracker=tracker,
+                    engine=engine,
+                    video_time_sec=max(0.0, captured_at - started_wall),
+                    db=db,
+                    max_width=max_width,
+                )
+                fh, fw = work_frame.shape[:2]
+
+                now_done = time.monotonic()
+                if new_events:
+                    flash_dir = new_events[-1].event_type
+                    flash_until = now_done + 1.5
+                active_flash = flash_dir if now_done <= flash_until else None
+
+                annotated = _render_frame(work_frame, tracked, line_cfg, flash_direction=active_flash)
+                ok_enc, buf = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 80])
+                tracks_payload = _tracks_to_payload(tracked, fw, fh)
+
+                ema_fps = _update_ema_fps(ema_fps, now_done - last_tick)
+                last_tick = now_done
+
+                with self._lock:
+                    if ok_enc:
+                        self._frame_jpeg = buf.tobytes()
+                        self._frame_seq += 1
+                    self._processed_frames += 1
+                    self._fps = ema_fps
+                    self._suppressed_duplicates = engine.suppressed_duplicates_total
+                    self._active_tracks = tracks_payload
+                    if new_events:
+                        self._event_seq += 1
+                        self._last_event_type = new_events[-1].event_type
+                    if engine.last_event_text:
+                        self._last_event_text = engine.last_event_text
+                    self._frame_cond.notify_all()
+
+                elapsed = time.monotonic() - loop_start
+                remaining = interval - elapsed
+                if remaining > 0:
+                    time.sleep(remaining)
+        except Exception as exc:
+            self._stop_ev.set()
+            self._release_capture()
+            with self._lock:
+                self._running = False
+                self._status = "ERROR"
+                self._error_message = str(exc)
+                self._active_tracks = []
+                self._frame_cond.notify_all()
+        finally:
+            db.close()
+
+
 camera_runner = SingleCameraRunner()
 live_runner = LiveWebcamRunner()
+phone_runner = PhoneCameraRunner()

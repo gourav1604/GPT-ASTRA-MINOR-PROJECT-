@@ -19,6 +19,7 @@ from app.security import (
     mask_rtsp_url,
     require_admin,
     require_user_or_admin,
+    validate_camera_stream_url,
     validate_rtsp_url,
 )
 from app.services.geometry import VirtualLineConfig
@@ -39,10 +40,17 @@ _ALLOWED_VIDEO_EXTS = {".mp4", ".avi", ".mov", ".mkv"}
 
 
 def _config_to_out(cfg: CameraConfig) -> CameraConfigOut:
+    if cfg.source_type == "WEBCAM":
+        has_source = True
+    elif cfg.source_type == "PHONE_CAMERA":
+        has_source = cfg.phone_mode == "BROWSER" or bool(cfg.phone_stream_url)
+    else:
+        has_source = bool(cfg.source_uri)
+
     return CameraConfigOut(
         source_type=cfg.source_type,  # type: ignore[arg-type]
         masked_source_uri=masked_source_label(cfg),
-        has_source_configured=True if cfg.source_type == "WEBCAM" else bool(cfg.source_uri),
+        has_source_configured=has_source,
         line_x1=cfg.line_x1,
         line_y1=cfg.line_y1,
         line_x2=cfg.line_x2,
@@ -58,6 +66,16 @@ def _config_to_out(cfg: CameraConfig) -> CameraConfigOut:
         webcam_inside_ref_x=cfg.webcam_inside_ref_x,
         webcam_inside_ref_y=cfg.webcam_inside_ref_y,
         webcam_hysteresis_margin=cfg.webcam_hysteresis_margin,
+        phone_mode=cfg.phone_mode,  # type: ignore[arg-type]
+        masked_phone_stream_url=mask_rtsp_url(cfg.phone_stream_url) if cfg.phone_stream_url else None,
+        phone_key=cfg.phone_key,
+        phone_line_x1=cfg.phone_line_x1,
+        phone_line_y1=cfg.phone_line_y1,
+        phone_line_x2=cfg.phone_line_x2,
+        phone_line_y2=cfg.phone_line_y2,
+        phone_inside_ref_x=cfg.phone_inside_ref_x,
+        phone_inside_ref_y=cfg.phone_inside_ref_y,
+        phone_hysteresis_margin=cfg.phone_hysteresis_margin,
     )
 
 
@@ -80,6 +98,15 @@ def _validate_line(cfg: CameraConfig) -> None:
             inside_ref_x=cfg.webcam_inside_ref_x,
             inside_ref_y=cfg.webcam_inside_ref_y,
             hysteresis_margin=cfg.webcam_hysteresis_margin,
+        )
+        VirtualLineConfig(
+            x1=cfg.phone_line_x1,
+            y1=cfg.phone_line_y1,
+            x2=cfg.phone_line_x2,
+            y2=cfg.phone_line_y2,
+            inside_ref_x=cfg.phone_inside_ref_x,
+            inside_ref_y=cfg.phone_inside_ref_y,
+            hysteresis_margin=cfg.phone_hysteresis_margin,
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
@@ -140,6 +167,32 @@ def update_camera(
         cfg.webcam_inside_ref_y = payload.webcam_inside_ref_y
     if payload.webcam_hysteresis_margin is not None:
         cfg.webcam_hysteresis_margin = payload.webcam_hysteresis_margin
+
+    if payload.phone_mode is not None:
+        cfg.phone_mode = payload.phone_mode
+    if payload.phone_stream_url is not None:
+        stripped_url = payload.phone_stream_url.strip()
+        if not stripped_url:
+            cfg.phone_stream_url = None
+        else:
+            try:
+                cfg.phone_stream_url = validate_camera_stream_url(stripped_url)
+            except ValueError as exc:
+                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    if payload.phone_line_x1 is not None:
+        cfg.phone_line_x1 = payload.phone_line_x1
+    if payload.phone_line_y1 is not None:
+        cfg.phone_line_y1 = payload.phone_line_y1
+    if payload.phone_line_x2 is not None:
+        cfg.phone_line_x2 = payload.phone_line_x2
+    if payload.phone_line_y2 is not None:
+        cfg.phone_line_y2 = payload.phone_line_y2
+    if payload.phone_inside_ref_x is not None:
+        cfg.phone_inside_ref_x = payload.phone_inside_ref_x
+    if payload.phone_inside_ref_y is not None:
+        cfg.phone_inside_ref_y = payload.phone_inside_ref_y
+    if payload.phone_hysteresis_margin is not None:
+        cfg.phone_hysteresis_margin = payload.phone_hysteresis_margin
 
     _validate_line(cfg)
     save_camera_config(cfg)

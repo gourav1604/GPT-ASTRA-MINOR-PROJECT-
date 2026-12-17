@@ -19,6 +19,7 @@ backend/data/uploads/*
 !backend/data/uploads/.gitkeep
 backend/data/snapshots/*
 !backend/data/snapshots/.gitkeep
+backend/data/certs/
 backend/models/*.pt
 !backend/models/.gitkeep
 

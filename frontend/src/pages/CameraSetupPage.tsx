@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowLeftRight, Laptop, Save, Trash2, Upload, Wifi } from "lucide-react";
+import { ArrowLeftRight, Check, Copy, Laptop, RefreshCw, Save, Smartphone, Trash2, Upload, Wifi } from "lucide-react";
 import { ApiError, apiRequest, fetchAuthorizedFrameBlobUrl, getStoredToken } from "../api/client";
-import type { CameraConfig, RtspTestResponse } from "../api/types";
+import type { CameraConfig, PhoneStatus, RtspTestResponse } from "../api/types";
 import { ErrorState, LoadingState, OfflineState, PermissionDeniedState } from "../components/StateViews";
 import { CalibrationValues, VirtualLineCanvas } from "../components/VirtualLineCanvas";
 import { useAuth } from "../context/AuthContext";
@@ -11,9 +11,16 @@ export const CameraSetupPage: React.FC = () => {
   const isAdmin = user?.role === "admin";
 
   const [config, setConfig] = useState<CameraConfig | null>(null);
-  const [sourceType, setSourceType] = useState<"RECORDED_VIDEO" | "RTSP" | "WEBCAM">("RECORDED_VIDEO");
+  const [sourceType, setSourceType] = useState<"RECORDED_VIDEO" | "RTSP" | "WEBCAM" | "PHONE_CAMERA">("RECORDED_VIDEO");
   const [rtspUrl, setRtspUrl] = useState("");
   const [cameraIndex, setCameraIndex] = useState(0);
+  const [phoneMode, setPhoneMode] = useState<"BROWSER" | "STREAM_URL">("BROWSER");
+  const [phoneStreamUrl, setPhoneStreamUrl] = useState("");
+  const [phoneStatus, setPhoneStatus] = useState<PhoneStatus | null>(null);
+  const [phoneTest, setPhoneTest] = useState<RtspTestResponse | null>(null);
+  const [phonePreviewError, setPhonePreviewError] = useState<string | null>(null);
+  const [phonePreviewAttempt, setPhonePreviewAttempt] = useState(0);
+  const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
   const [calibration, setCalibration] = useState<CalibrationValues>({
     line_x1: 0.1,
     line_y1: 0.55,
@@ -32,6 +39,15 @@ export const CameraSetupPage: React.FC = () => {
     inside_ref_y: 0.85,
   });
   const [webcamMargin, setWebcamMargin] = useState(0.025);
+  const [phoneCalibration, setPhoneCalibration] = useState<CalibrationValues>({
+    line_x1: 0.1,
+    line_y1: 0.55,
+    line_x2: 0.9,
+    line_y2: 0.55,
+    inside_ref_x: 0.5,
+    inside_ref_y: 0.85,
+  });
+  const [phoneMargin, setPhoneMargin] = useState(0.025);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const previewUrlRef = useRef<string | null>(null);
   const [webcamPreviewError, setWebcamPreviewError] = useState<string | null>(null);
@@ -65,8 +81,14 @@ export const CameraSetupPage: React.FC = () => {
     }
     setError(null);
     try {
-      const cfg = await apiRequest<CameraConfig>("/api/camera");
+      const [cfg, ph] = await Promise.all([
+        apiRequest<CameraConfig>("/api/camera"),
+        apiRequest<PhoneStatus>("/api/phone/status").catch(() => null),
+      ]);
       setConfig(cfg);
+      if (ph) {
+        setPhoneStatus(ph);
+      }
       setSourceType(cfg.source_type);
       setCalibration({
         line_x1: cfg.line_x1,
@@ -90,11 +112,23 @@ export const CameraSetupPage: React.FC = () => {
       setWebcamMargin(
         Number(Math.min(0.05, Math.max(0.005, cfg.webcam_hysteresis_margin ?? 0.025)).toFixed(3))
       );
+      setPhoneMode(cfg.phone_mode ?? "BROWSER");
+      setPhoneCalibration({
+        line_x1: cfg.phone_line_x1 ?? 0.1,
+        line_y1: cfg.phone_line_y1 ?? 0.55,
+        line_x2: cfg.phone_line_x2 ?? 0.9,
+        line_y2: cfg.phone_line_y2 ?? 0.55,
+        inside_ref_x: cfg.phone_inside_ref_x ?? 0.5,
+        inside_ref_y: cfg.phone_inside_ref_y ?? 0.85,
+      });
+      setPhoneMargin(
+        Number(Math.min(0.05, Math.max(0.005, cfg.phone_hysteresis_margin ?? 0.025)).toFixed(3))
+      );
       if (cfg.hysteresis_margin > 0.05) {
         setNotice("Hysteresis margin was clamped from an overly wide value to 0.050. Click Save to apply.");
       }
       setOffline(false);
-      if (cfg.source_type !== "WEBCAM" && cfg.has_source_configured) {
+      if (cfg.source_type !== "WEBCAM" && cfg.source_type !== "PHONE_CAMERA" && cfg.has_source_configured) {
         await refreshPreviewFrame();
       }
     } catch (err) {
@@ -118,18 +152,38 @@ export const CameraSetupPage: React.FC = () => {
     };
   }, [loadConfig]);
 
+  useEffect(() => {
+    if (!isAdmin || sourceType !== "PHONE_CAMERA") return;
+    const refreshPhoneStatus = () => {
+      apiRequest<PhoneStatus>("/api/phone/status")
+        .then((next) => setPhoneStatus(next))
+        .catch(() => {});
+    };
+    refreshPhoneStatus();
+    const timer = window.setInterval(refreshPhoneStatus, 2500);
+    return () => window.clearInterval(timer);
+  }, [isAdmin, sourceType]);
+
   if (!isAdmin) {
     return <PermissionDeniedState message="Only admins can configure the gate camera or clear event logs." />;
   }
   if (loading) return <LoadingState label="Loading camera setup..." />;
   if (offline) return <OfflineState onRetry={() => void loadConfig()} />;
 
-  const activeCalibration = sourceType === "WEBCAM" ? webcamCalibration : calibration;
-  const activeMargin = sourceType === "WEBCAM" ? webcamMargin : margin;
+  const activeCalibration =
+    sourceType === "WEBCAM"
+      ? webcamCalibration
+      : sourceType === "PHONE_CAMERA"
+      ? phoneCalibration
+      : calibration;
+  const activeMargin =
+    sourceType === "WEBCAM" ? webcamMargin : sourceType === "PHONE_CAMERA" ? phoneMargin : margin;
 
   const setActiveCalibration = (next: CalibrationValues) => {
     if (sourceType === "WEBCAM") {
       setWebcamCalibration(next);
+    } else if (sourceType === "PHONE_CAMERA") {
+      setPhoneCalibration(next);
     } else {
       setCalibration(next);
     }
@@ -138,6 +192,8 @@ export const CameraSetupPage: React.FC = () => {
   const setActiveMargin = (next: number) => {
     if (sourceType === "WEBCAM") {
       setWebcamMargin(next);
+    } else if (sourceType === "PHONE_CAMERA") {
+      setPhoneMargin(next);
     } else {
       setMargin(next);
     }
@@ -150,6 +206,81 @@ export const CameraSetupPage: React.FC = () => {
           token
         )}`
       : null;
+  const hasPhoneStreamSource = Boolean(phoneStreamUrl.trim() || config?.masked_phone_stream_url);
+  const phonePreviewStreamUrl =
+    sourceType === "PHONE_CAMERA" && !phonePreviewError
+      ? phoneMode === "BROWSER"
+        ? phoneStatus?.connected
+          ? `/api/phone/stream?preview=1&phone_mode=BROWSER&attempt=${phonePreviewAttempt}&token=${encodeURIComponent(
+              token
+            )}`
+          : null
+        : hasPhoneStreamSource
+        ? `/api/phone/stream?preview=1&phone_mode=STREAM_URL${
+            phoneStreamUrl.trim() ? `&stream_url=${encodeURIComponent(phoneStreamUrl.trim())}` : ""
+          }&attempt=${phonePreviewAttempt}&token=${encodeURIComponent(token)}`
+        : null
+      : null;
+
+  const handlePhonePreviewError = async () => {
+    if (sourceType !== "PHONE_CAMERA" || phoneMode !== "STREAM_URL") return;
+    setPhonePreviewError("Unable to open phone IP stream preview.");
+    const controller = new AbortController();
+    try {
+      const qs = phoneStreamUrl.trim() ? `&stream_url=${encodeURIComponent(phoneStreamUrl.trim())}` : "";
+      const res = await fetch(`/api/phone/stream?preview=1&phone_mode=STREAM_URL${qs}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      if (res.ok) {
+        controller.abort();
+        setPhonePreviewError(null);
+        return;
+      }
+      const errBody = (await res.json().catch(() => null)) as { detail?: string } | null;
+      if (errBody?.detail) {
+        setPhonePreviewError(errBody.detail);
+      }
+    } catch {
+      // keep fallback error message
+    }
+  };
+
+  const handleCopyPhoneUrl = async (url: string) => {
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedUrl(url);
+      window.setTimeout(() => setCopiedUrl((cur) => (cur === url ? null : cur)), 2000);
+    } catch {
+      setNotice(`Copy link manually: ${url}`);
+    }
+  };
+
+  const handleRotatePhoneKey = async () => {
+    setError(null);
+    try {
+      const next = await apiRequest<PhoneStatus>("/api/phone/rotate-key", { method: "POST" });
+      setPhoneStatus(next);
+      setNotice("Generated a new phone pairing key. Re-open the updated link on your phone.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to rotate phone pairing key.");
+    }
+  };
+
+  const handleTestPhoneUrl = async () => {
+    setError(null);
+    setPhoneTest(null);
+    try {
+      const res = await apiRequest<RtspTestResponse>("/api/phone/test-url", {
+        method: "POST",
+        body: JSON.stringify({ stream_url: phoneStreamUrl.trim() || null }),
+      });
+      setPhoneTest(res);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Phone stream test failed.");
+    }
+  };
 
   const handleWebcamPreviewError = async () => {
     if (sourceType !== "WEBCAM") return;
@@ -247,6 +378,20 @@ export const CameraSetupPage: React.FC = () => {
               webcam_inside_ref_y: webcamCalibration.inside_ref_y,
               webcam_hysteresis_margin: webcamMargin,
             }
+          : sourceType === "PHONE_CAMERA"
+          ? {
+              source_type: "PHONE_CAMERA",
+              phone_mode: phoneMode,
+              phone_stream_url:
+                phoneMode === "STREAM_URL" && phoneStreamUrl.trim() ? phoneStreamUrl.trim() : undefined,
+              phone_line_x1: phoneCalibration.line_x1,
+              phone_line_y1: phoneCalibration.line_y1,
+              phone_line_x2: phoneCalibration.line_x2,
+              phone_line_y2: phoneCalibration.line_y2,
+              phone_inside_ref_x: phoneCalibration.inside_ref_x,
+              phone_inside_ref_y: phoneCalibration.inside_ref_y,
+              phone_hysteresis_margin: phoneMargin,
+            }
           : {
               source_type: sourceType,
               source_uri: sourceType === "RTSP" && rtspUrl.trim() ? rtspUrl.trim() : undefined,
@@ -259,6 +404,7 @@ export const CameraSetupPage: React.FC = () => {
       });
       setConfig(updated);
       setRtspUrl("");
+      setPhoneStreamUrl("");
       setNotice("Camera setup and gate line saved.");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save camera setup.");
@@ -331,19 +477,179 @@ export const CameraSetupPage: React.FC = () => {
               id="source-type"
               value={sourceType}
               onChange={(e) => {
-                const nextType = e.target.value as "RECORDED_VIDEO" | "RTSP" | "WEBCAM";
+                const nextType = e.target.value as "RECORDED_VIDEO" | "RTSP" | "WEBCAM" | "PHONE_CAMERA";
                 setSourceType(nextType);
                 setWebcamPreviewError(null);
+                setPhonePreviewError(null);
               }}
               className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
             >
               <option value="RECORDED_VIDEO">Uploaded Video File</option>
               <option value="RTSP">Live RTSP Stream</option>
               <option value="WEBCAM">Laptop camera</option>
+              <option value="PHONE_CAMERA">Phone camera</option>
             </select>
           </div>
 
-          {sourceType === "WEBCAM" ? (
+          {sourceType === "PHONE_CAMERA" ? (
+            <div className="space-y-3">
+              <div>
+                <label htmlFor="phone-mode" className="block text-xs font-semibold text-slate-700 mb-1">
+                  Phone Connection Mode
+                </label>
+                <select
+                  id="phone-mode"
+                  value={phoneMode}
+                  onChange={(e) => {
+                    setPhoneMode(e.target.value as "BROWSER" | "STREAM_URL");
+                    setPhonePreviewError(null);
+                    setPhonePreviewAttempt((n) => n + 1);
+                  }}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                >
+                  <option value="BROWSER">Phone Browser (No App Install)</option>
+                  <option value="STREAM_URL">Phone IP Camera / DroidCam URL</option>
+                </select>
+              </div>
+
+              {phoneMode === "BROWSER" ? (
+                <div className="space-y-2.5 p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800">
+                      <Smartphone className="w-3.5 h-3.5 text-teal-600" />
+                      Phone Status:
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded-full font-semibold ${
+                        phoneStatus?.connected
+                          ? "bg-emerald-100 text-emerald-800"
+                          : "bg-amber-100 text-amber-800"
+                      }`}
+                    >
+                      {phoneStatus?.connected ? "Connected" : "Waiting for phone"}
+                    </span>
+                  </div>
+
+                  {phoneStatus?.lan_urls && phoneStatus.lan_urls.length > 0 ? (
+                    <div className="space-y-1.5">
+                      <p className="text-slate-600 font-medium">
+                        1. Open this HTTPS link on your phone (same Wi-Fi/Hotspot):
+                      </p>
+                      {phoneStatus.lan_urls.map((url) => (
+                        <div key={url} className="flex items-center gap-1.5">
+                          <input
+                            type="text"
+                            readOnly
+                            value={url}
+                            className="flex-1 px-2 py-1.5 rounded border border-slate-300 bg-white font-mono text-[11px] text-slate-800"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyPhoneUrl(url)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 font-semibold text-slate-700"
+                          >
+                            {copiedUrl === url ? (
+                              <Check className="w-3.5 h-3.5 text-emerald-600" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5" />
+                            )}
+                            {copiedUrl === url ? "Copied" : "Copy"}
+                          </button>
+                        </div>
+                      ))}
+                      <p className="text-[11px] text-slate-500 leading-relaxed">
+                        First time on phone: tap <strong>Advanced → Proceed</strong> on the local HTTPS security warning, then allow camera permission and tap <strong>Start Camera</strong>.
+                      </p>
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-amber-800">
+                      Local HTTPS listener is starting or Wi-Fi IP was not detected. Over USB with{" "}
+                      <span className="font-mono">adb reverse tcp:8000 tcp:8000</span>, use the USB link below.
+                    </p>
+                  )}
+
+                  {phoneStatus?.usb_url && (
+                    <div className="pt-1 border-t border-slate-200 space-y-1">
+                      <p className="text-[11px] text-slate-500">USB fallback (no HTTPS prompt):</p>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          readOnly
+                          value={phoneStatus.usb_url}
+                          className="flex-1 px-2 py-1 rounded border border-slate-300 bg-white font-mono text-[11px] text-slate-700"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyPhoneUrl(phoneStatus.usb_url)}
+                          className="px-2 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 text-[11px] font-semibold"
+                        >
+                          {copiedUrl === phoneStatus.usb_url ? "Copied" : "Copy"}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="pt-1 flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-slate-500">
+                      Separate phone gate line saved independently.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleRotatePhoneKey()}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-teal-700 hover:underline shrink-0"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      Rotate Key
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  <div>
+                    <label htmlFor="phone-stream-url" className="block text-xs font-semibold text-slate-700 mb-1">
+                      Phone IP Camera / DroidCam URL (credentials masked)
+                    </label>
+                    <input
+                      id="phone-stream-url"
+                      type="text"
+                      value={phoneStreamUrl}
+                      onChange={(e) => setPhoneStreamUrl(e.target.value)}
+                      placeholder={config?.masked_phone_stream_url || "http://192.168.1.25:8080/video"}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleTestPhoneUrl()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border border-slate-300 hover:bg-slate-100"
+                  >
+                    <Wifi className="w-3.5 h-3.5 text-teal-600" />
+                    Test Phone Stream
+                  </button>
+                  {phoneTest && (
+                    <div
+                      className={`p-2.5 rounded-lg text-xs border ${
+                        phoneTest.reachable
+                          ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                          : "bg-rose-50 border-rose-200 text-rose-800"
+                      }`}
+                    >
+                      <span className="font-mono">{phoneTest.masked_url}:</span> {phoneTest.message}
+                    </div>
+                  )}
+                  {phonePreviewError && (
+                    <ErrorState
+                      message={phonePreviewError}
+                      onRetry={() => {
+                        setPhonePreviewError(null);
+                        setPhonePreviewAttempt((n) => n + 1);
+                      }}
+                    />
+                  )}
+                </div>
+              )}
+            </div>
+          ) : sourceType === "WEBCAM" ? (
             <div className="space-y-3">
               <div>
                 <label htmlFor="camera-index" className="block text-xs font-semibold text-slate-700 mb-1">
@@ -492,15 +798,31 @@ export const CameraSetupPage: React.FC = () => {
           </div>
 
           <VirtualLineCanvas
-            imageUrl={sourceType === "WEBCAM" ? webcamPreviewStreamUrl : previewUrl}
+            imageUrl={
+              sourceType === "WEBCAM"
+                ? webcamPreviewStreamUrl
+                : sourceType === "PHONE_CAMERA"
+                ? phonePreviewStreamUrl
+                : previewUrl
+            }
             calibration={activeCalibration}
             editable={true}
             hysteresisMargin={activeMargin}
             onChange={setActiveCalibration}
-            onImageError={sourceType === "WEBCAM" ? () => void handleWebcamPreviewError() : undefined}
+            onImageError={
+              sourceType === "WEBCAM"
+                ? () => void handleWebcamPreviewError()
+                : sourceType === "PHONE_CAMERA" && phoneMode === "STREAM_URL"
+                ? () => void handlePhonePreviewError()
+                : undefined
+            }
             emptyLabel={
               sourceType === "WEBCAM"
                 ? "Connect or allow access to your laptop camera to see the live preview here, then drag the line and click Save."
+                : sourceType === "PHONE_CAMERA"
+                ? phoneMode === "BROWSER"
+                  ? "Open the HTTPS link on your phone and tap Start Camera to see the live phone preview here, then drag the line and click Save."
+                  : "Enter your phone IP camera stream URL (e.g. http://<phone-ip>:8080/video) and Save to preview and calibrate."
                 : "Upload a video file to preview the gate frame here, or drag the line using normalized coordinates."
             }
           />

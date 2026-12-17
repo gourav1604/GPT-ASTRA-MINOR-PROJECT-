@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { ArrowDownLeft, ArrowUpRight, Bus, Calendar, Download, Image as ImageIcon, RefreshCw, X } from "lucide-react";
 import { ApiError, apiRequest, getStoredToken } from "../api/client";
-import type { BusEventItem, EventSummary, LiveStatus } from "../api/types";
+import type { BusEventItem, EventSummary, LiveStatus, PhoneStatus } from "../api/types";
 import { EmptyState, ErrorState, LoadingState, OfflineState } from "../components/StateViews";
 import { StatusBadge } from "../components/StatusBadge";
 import { formatClock12h } from "../utils/time";
@@ -23,18 +23,17 @@ export const EventLogPage: React.FC = () => {
     setError(null);
     const qs = dateFilter ? `?date=${encodeURIComponent(dateFilter)}` : "";
     try {
-      const [rows, sumData, live] = await Promise.all([
+      const [rows, sumData, live, phone] = await Promise.all([
         apiRequest<BusEventItem[]>(`/api/events${qs}`),
         apiRequest<EventSummary>("/api/events/summary").catch(() => null),
         apiRequest<LiveStatus>("/api/live/status").catch(() => null),
+        apiRequest<PhoneStatus>("/api/phone/status").catch(() => null),
       ]);
       setEvents(rows);
       if (sumData) {
         setSummary(sumData);
       }
-      if (live) {
-        setLiveRunning(live.running);
-      }
+      setLiveRunning(Boolean(live?.running || phone?.running));
       setOffline(false);
       setLastUpdated(formatClock12h(new Date()));
     } catch (err) {

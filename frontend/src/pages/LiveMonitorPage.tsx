@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Activity, Cpu, Play, ShieldCheck, Square, Volume2, VolumeX } from "lucide-react";
 import { ApiError, apiRequest, fetchAuthorizedFrameBlobUrl, getStoredToken } from "../api/client";
-import type { LiveStatus, MonitorStatus } from "../api/types";
+import type { LiveStatus, MonitorStatus, PhoneStatus } from "../api/types";
 import { ErrorState, LoadingState, OfflineState } from "../components/StateViews";
 import { StatusBadge } from "../components/StatusBadge";
 import { VirtualLineCanvas } from "../components/VirtualLineCanvas";
@@ -21,6 +21,7 @@ export const LiveMonitorPage: React.FC = () => {
 
   const [status, setStatus] = useState<MonitorStatus | null>(null);
   const [liveStatus, setLiveStatus] = useState<LiveStatus | null>(null);
+  const [phoneStatus, setPhoneStatus] = useState<PhoneStatus | null>(null);
   const [frameUrl, setFrameUrl] = useState<string | null>(null);
   const [streamKey, setStreamKey] = useState(0);
   const [soundEnabled, setSoundEnabled] = useState(true);
@@ -62,23 +63,51 @@ export const LiveMonitorPage: React.FC = () => {
     []
   );
 
-  const isWebcamMode = Boolean(liveStatus?.running || status?.source_type === "WEBCAM");
+  const isWebcamMode = Boolean(
+    liveStatus?.running || (!phoneStatus?.running && status?.source_type === "WEBCAM")
+  );
+  const isPhoneMode = Boolean(
+    phoneStatus?.running || (!liveStatus?.running && status?.source_type === "PHONE_CAMERA")
+  );
 
   const loadStatus = useCallback(async () => {
     try {
-      const [nextMonitor, nextLive] = await Promise.all([
+      const [nextMonitor, nextLive, nextPhone] = await Promise.all([
         apiRequest<MonitorStatus>("/api/monitor/status"),
         apiRequest<LiveStatus>("/api/live/status"),
+        apiRequest<PhoneStatus>("/api/phone/status"),
       ]);
       setStatus(nextMonitor);
       setLiveStatus(nextLive);
+      setPhoneStatus(nextPhone);
       setOffline(false);
 
-      const useWebcam = Boolean(nextLive.running || nextMonitor.source_type === "WEBCAM");
-      const currentEventSeq = useWebcam ? nextLive.event_seq : nextMonitor.event_seq;
-      const currentEventType = useWebcam ? nextLive.last_event_type : nextMonitor.last_event_type;
-      const currentEventText = useWebcam ? nextLive.last_event_text : nextMonitor.last_event_text;
-      const isActive = useWebcam ? nextLive.running : nextMonitor.running;
+      const useWebcam = Boolean(
+        nextLive.running || (!nextPhone.running && nextMonitor.source_type === "WEBCAM")
+      );
+      const usePhone = Boolean(
+        nextPhone.running || (!nextLive.running && nextMonitor.source_type === "PHONE_CAMERA")
+      );
+      const currentEventSeq = usePhone
+        ? nextPhone.event_seq
+        : useWebcam
+        ? nextLive.event_seq
+        : nextMonitor.event_seq;
+      const currentEventType = usePhone
+        ? nextPhone.last_event_type
+        : useWebcam
+        ? nextLive.last_event_type
+        : nextMonitor.last_event_type;
+      const currentEventText = usePhone
+        ? nextPhone.last_event_text
+        : useWebcam
+        ? nextLive.last_event_text
+        : nextMonitor.last_event_text;
+      const isActive = usePhone
+        ? nextPhone.running
+        : useWebcam
+        ? nextLive.running
+        : nextMonitor.running;
 
       if (prevEventSeqRef.current === null) {
         prevEventSeqRef.current = currentEventSeq;
@@ -91,7 +120,9 @@ export const LiveMonitorPage: React.FC = () => {
 
       if (
         nextMonitor.source_type !== "WEBCAM" &&
+        nextMonitor.source_type !== "PHONE_CAMERA" &&
         !nextLive.running &&
+        !nextPhone.running &&
         (nextMonitor.has_frame || nextMonitor.source_label) &&
         nextMonitor.frame_seq !== lastSeqRef.current
       ) {
@@ -130,11 +161,11 @@ export const LiveMonitorPage: React.FC = () => {
   }, [loadStatus]);
 
   useEffect(() => {
-    const active = Boolean(liveStatus?.running || status?.running);
-    const intervalMs = liveStatus?.running ? 500 : active ? 400 : 2500;
+    const active = Boolean(liveStatus?.running || phoneStatus?.running || status?.running);
+    const intervalMs = liveStatus?.running || phoneStatus?.running ? 500 : active ? 400 : 2500;
     const timer = window.setInterval(() => void loadStatus(), intervalMs);
     return () => window.clearInterval(timer);
-  }, [liveStatus?.running, status?.running, loadStatus]);
+  }, [liveStatus?.running, phoneStatus?.running, status?.running, loadStatus]);
 
   const handleStart = async () => {
     setError(null);
@@ -143,7 +174,17 @@ export const LiveMonitorPage: React.FC = () => {
       unlockCrossingAudio();
     }
     try {
-      if (isWebcamMode) {
+      if (isPhoneMode) {
+        const next = await apiRequest<PhoneStatus>("/api/phone/start", {
+          method: "POST",
+          body: JSON.stringify({
+            phone_mode: phoneStatus?.phone_mode ?? "BROWSER",
+          }),
+        });
+        prevEventSeqRef.current = next.event_seq;
+        setPhoneStatus(next);
+        setStreamKey((k) => k + 1);
+      } else if (isWebcamMode) {
         const next = await apiRequest<LiveStatus>("/api/live/start", {
           method: "POST",
           body: JSON.stringify({
@@ -171,7 +212,10 @@ export const LiveMonitorPage: React.FC = () => {
     setError(null);
     setActionBusy(true);
     try {
-      if (isWebcamMode) {
+      if (isPhoneMode) {
+        const next = await apiRequest<PhoneStatus>("/api/phone/stop", { method: "POST" });
+        setPhoneStatus(next);
+      } else if (isWebcamMode) {
         const next = await apiRequest<LiveStatus>("/api/live/stop", { method: "POST" });
         setLiveStatus(next);
       } else {
@@ -187,21 +231,48 @@ export const LiveMonitorPage: React.FC = () => {
 
   if (loading) return <LoadingState label="Loading live gate monitor..." />;
   if (offline) return <OfflineState onRetry={() => void loadStatus()} />;
-  if (!status || !liveStatus) {
+  if (!status || !liveStatus || !phoneStatus) {
     return error ? <ErrorState message={error} onRetry={() => void loadStatus()} /> : null;
   }
 
-  const running = isWebcamMode ? liveStatus.running : status.running;
-  const badgeValue = isWebcamMode ? formatLiveBadgeLabel(liveStatus.status) : status.status;
-  const lastEvent = isWebcamMode ? liveStatus.last_event_text : status.last_event_text;
-  const statusError = isWebcamMode ? liveStatus.error_message : status.error_message;
-  const liveFps = isWebcamMode ? liveStatus.fps : status.fps;
-  const activeCount = isWebcamMode ? liveStatus.active_tracks.length : status.active_tracks.length;
-  const suppressedDuplicates = isWebcamMode
+  const running = isPhoneMode
+    ? phoneStatus.running
+    : isWebcamMode
+    ? liveStatus.running
+    : status.running;
+  const badgeValue = isPhoneMode
+    ? formatLiveBadgeLabel(phoneStatus.status)
+    : isWebcamMode
+    ? formatLiveBadgeLabel(liveStatus.status)
+    : status.status;
+  const lastEvent = isPhoneMode
+    ? phoneStatus.last_event_text
+    : isWebcamMode
+    ? liveStatus.last_event_text
+    : status.last_event_text;
+  const statusError = isPhoneMode
+    ? phoneStatus.error_message
+    : isWebcamMode
+    ? liveStatus.error_message
+    : status.error_message;
+  const liveFps = isPhoneMode
+    ? phoneStatus.fps
+    : isWebcamMode
+    ? liveStatus.fps
+    : status.fps;
+  const activeCount = isPhoneMode
+    ? phoneStatus.active_tracks.length
+    : isWebcamMode
+    ? liveStatus.active_tracks.length
+    : status.active_tracks.length;
+  const suppressedDuplicates = isPhoneMode
+    ? phoneStatus.suppressed_duplicates
+    : isWebcamMode
     ? liveStatus.suppressed_duplicates
     : status.suppressed_duplicates;
   const token = getStoredToken() || "";
-  const streamUrl = `/api/live/stream?key=${streamKey}&token=${encodeURIComponent(token)}`;
+  const webcamStreamUrl = `/api/live/stream?key=${streamKey}&token=${encodeURIComponent(token)}`;
+  const phoneStreamUrl = `/api/phone/stream?key=${streamKey}&token=${encodeURIComponent(token)}`;
   const streamRingClass =
     flashType === "ENTRY"
       ? "border-emerald-400 ring-4 ring-emerald-400/50"
@@ -242,11 +313,15 @@ export const LiveMonitorPage: React.FC = () => {
             <button
               type="button"
               onClick={() => void handleStart()}
-              disabled={actionBusy || (!isWebcamMode && !status.source_label)}
+              disabled={
+                actionBusy ||
+                (!isWebcamMode && !isPhoneMode && !status.source_label) ||
+                (isPhoneMode && phoneStatus.phone_mode === "STREAM_URL" && !phoneStatus.masked_stream_url)
+              }
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold disabled:opacity-50"
             >
               <Play className="w-3.5 h-3.5" />
-              {isWebcamMode ? "Start" : "Start Detection"}
+              {isWebcamMode || isPhoneMode ? "Start" : "Start Detection"}
             </button>
           )}
           {isAdmin && running && (
@@ -265,7 +340,7 @@ export const LiveMonitorPage: React.FC = () => {
 
       {error && <ErrorState message={error} onRetry={() => setError(null)} />}
 
-      {!isWebcamMode && !status.source_label && isAdmin && (
+      {!isWebcamMode && !isPhoneMode && !status.source_label && isAdmin && (
         <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
           No video or RTSP source configured yet.{" "}
           <Link to="/camera" className="font-semibold underline">
@@ -274,14 +349,70 @@ export const LiveMonitorPage: React.FC = () => {
         </div>
       )}
 
+      {isPhoneMode && phoneStatus.phone_mode === "STREAM_URL" && !phoneStatus.masked_stream_url && isAdmin && (
+        <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+          Phone IP Stream mode is selected, but no stream URL is saved yet.{" "}
+          <Link to="/camera" className="font-semibold underline">
+            Open Camera Setup →
+          </Link>
+        </div>
+      )}
+
       <div className="relative">
-        {isWebcamMode ? (
+        {isPhoneMode ? (
+          phoneStatus.running ? (
+            <div
+              className={`relative w-full aspect-[16/10] bg-slate-900 rounded-xl overflow-hidden border select-none transition-all duration-150 ${streamRingClass}`}
+            >
+              <img
+                src={phoneStreamUrl}
+                alt="Live phone camera stream"
+                className="w-full h-full object-contain block"
+                onError={() => void loadStatus()}
+              />
+              {phoneStatus.phone_mode === "BROWSER" && !phoneStatus.connected && (
+                <div className="absolute inset-0 flex items-center justify-center p-4 pointer-events-none">
+                  <div className="max-w-md px-4 py-3 rounded-xl bg-slate-900/90 border border-amber-400/50 text-xs text-amber-100 text-center">
+                    Waiting for phone video frames. Open the phone HTTPS link from Camera Setup and tap{" "}
+                    <strong>Start Camera</strong> on your phone.
+                  </div>
+                </div>
+              )}
+              {lastEvent && (
+                <div className="absolute top-3 left-3 px-3 py-1.5 rounded-lg text-xs font-semibold shadow-md border bg-slate-900/90 text-teal-200 border-teal-500/60 backdrop-blur-sm">
+                  {lastEvent}
+                </div>
+              )}
+            </div>
+          ) : (
+            <VirtualLineCanvas
+              imageUrl={null}
+              calibration={{
+                line_x1: phoneStatus.line_x1,
+                line_y1: phoneStatus.line_y1,
+                line_x2: phoneStatus.line_x2,
+                line_y2: phoneStatus.line_y2,
+                inside_ref_x: phoneStatus.inside_ref_x,
+                inside_ref_y: phoneStatus.inside_ref_y,
+              }}
+              flashType={flashType}
+              lastEventText={lastEvent}
+              emptyLabel={
+                isAdmin
+                  ? phoneStatus.phone_mode === "BROWSER"
+                    ? `Phone browser camera is stopped (${phoneStatus.connected ? "phone ready" : "connect via Camera Setup"}). Click Start to begin live bus detection.`
+                    : `Phone IP stream is stopped. Click Start to begin live bus detection.`
+                  : "Phone camera detection is currently stopped."
+              }
+            />
+          )
+        ) : isWebcamMode ? (
           liveStatus.running ? (
             <div
               className={`relative w-full aspect-[16/10] bg-slate-900 rounded-xl overflow-hidden border select-none transition-all duration-150 ${streamRingClass}`}
             >
               <img
-                src={streamUrl}
+                src={webcamStreamUrl}
                 alt="Live laptop camera stream"
                 className="w-full h-full object-contain block"
                 onError={() => void loadStatus()}
@@ -348,7 +479,15 @@ export const LiveMonitorPage: React.FC = () => {
           <div className="text-sm font-semibold text-slate-900">
             {lastEvent || "Last: No bus crossing detected yet"}
           </div>
-          {isWebcamMode ? (
+          {isPhoneMode ? (
+            <div className="text-xs text-slate-500 font-mono tabular-nums">
+              Source:{" "}
+              {phoneStatus.phone_mode === "STREAM_URL"
+                ? phoneStatus.masked_stream_url || "Phone IP Stream"
+                : `Phone browser (${phoneStatus.connected ? "Connected" : "Waiting"})`}{" "}
+              · Frames: {phoneStatus.processed_frames}
+            </div>
+          ) : isWebcamMode ? (
             <div className="text-xs text-slate-500 font-mono tabular-nums">
               Source: Laptop camera #{liveStatus.camera_index} · Frames: {liveStatus.processed_frames}
             </div>
@@ -402,7 +541,7 @@ export const LiveMonitorPage: React.FC = () => {
           </div>
         </div>
 
-        {!isWebcamMode && status.total_frames > 0 && (
+        {!isWebcamMode && !isPhoneMode && status.total_frames > 0 && (
           <div className="w-full h-2 rounded-full bg-slate-200 overflow-hidden">
             <div
               className="h-full bg-teal-600 transition-all duration-300"

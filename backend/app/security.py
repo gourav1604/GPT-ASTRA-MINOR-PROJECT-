@@ -113,17 +113,21 @@ def require_admin(current_user: UserOut = Depends(get_current_user)) -> UserOut:
     return current_user
 
 
-def validate_rtsp_url(raw_url: str) -> str:
-    """Validate an RTSP/RTSPS URL and reject unsafe schemes or control characters."""
+def validate_camera_stream_url(
+    raw_url: str,
+    allowed_schemes: tuple[str, ...] = ("http", "https", "rtsp", "rtsps"),
+) -> str:
+    """Validate a camera stream URL and reject unsafe schemes or control characters."""
     cleaned = raw_url.strip()
     if not cleaned:
-        raise ValueError("RTSP stream URL cannot be empty.")
+        raise ValueError("Stream URL cannot be empty.")
     if _CONTROL_CHARS_RE.search(cleaned):
-        raise ValueError("RTSP stream URL contains invalid control characters.")
+        raise ValueError("Stream URL contains invalid control characters.")
 
     parsed = urlparse(cleaned)
-    if parsed.scheme.lower() not in ("rtsp", "rtsps"):
-        raise ValueError("Stream URL must start with rtsp:// or rtsps://.")
+    if parsed.scheme.lower() not in allowed_schemes:
+        allowed_txt = ", ".join(f"{s}://" for s in allowed_schemes)
+        raise ValueError(f"Stream URL must start with one of: {allowed_txt}.")
     if not parsed.hostname:
         raise ValueError("Stream URL must include a valid camera hostname or IP address.")
     if parsed.port is not None and not (1 <= parsed.port <= 65535):
@@ -131,12 +135,17 @@ def validate_rtsp_url(raw_url: str) -> str:
     return cleaned
 
 
+def validate_rtsp_url(raw_url: str) -> str:
+    """Validate an RTSP/RTSPS URL and reject unsafe schemes or control characters."""
+    return validate_camera_stream_url(raw_url, allowed_schemes=("rtsp", "rtsps"))
+
+
 def mask_rtsp_url(uri: Optional[str]) -> Optional[str]:
-    """Redact credentials from RTSP URLs for UI and logs."""
+    """Redact credentials from RTSP or HTTP camera stream URLs for UI and logs."""
     if not uri:
         return None
     parsed = urlparse(uri)
-    if parsed.scheme.lower() in ("rtsp", "rtsps"):
+    if parsed.scheme.lower() in ("rtsp", "rtsps", "http", "https"):
         host_part = parsed.hostname or ""
         if parsed.port:
             host_part = f"{host_part}:{parsed.port}"

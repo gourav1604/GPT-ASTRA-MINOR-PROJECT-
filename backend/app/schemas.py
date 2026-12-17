@@ -40,7 +40,7 @@ class EventSummaryOut(BaseModel):
 
 
 class CameraConfigOut(BaseModel):
-    source_type: Literal["RECORDED_VIDEO", "RTSP", "WEBCAM"]
+    source_type: Literal["RECORDED_VIDEO", "RTSP", "WEBCAM", "PHONE_CAMERA"]
     masked_source_uri: Optional[str] = None
     has_source_configured: bool = False
     line_x1: float
@@ -58,10 +58,20 @@ class CameraConfigOut(BaseModel):
     webcam_inside_ref_x: float = 0.50
     webcam_inside_ref_y: float = 0.85
     webcam_hysteresis_margin: float = 0.025
+    phone_mode: Literal["BROWSER", "STREAM_URL"] = "BROWSER"
+    masked_phone_stream_url: Optional[str] = None
+    phone_key: str = ""
+    phone_line_x1: float = 0.10
+    phone_line_y1: float = 0.55
+    phone_line_x2: float = 0.90
+    phone_line_y2: float = 0.55
+    phone_inside_ref_x: float = 0.50
+    phone_inside_ref_y: float = 0.85
+    phone_hysteresis_margin: float = 0.025
 
 
 class CameraConfigUpdate(BaseModel):
-    source_type: Optional[Literal["RECORDED_VIDEO", "RTSP", "WEBCAM"]] = None
+    source_type: Optional[Literal["RECORDED_VIDEO", "RTSP", "WEBCAM", "PHONE_CAMERA"]] = None
     source_uri: Optional[str] = None
     line_x1: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     line_y1: Optional[float] = Field(default=None, ge=0.0, le=1.0)
@@ -78,6 +88,15 @@ class CameraConfigUpdate(BaseModel):
     webcam_inside_ref_x: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     webcam_inside_ref_y: Optional[float] = Field(default=None, ge=0.0, le=1.0)
     webcam_hysteresis_margin: Optional[float] = Field(default=None, ge=0.002, le=0.25)
+    phone_mode: Optional[Literal["BROWSER", "STREAM_URL"]] = None
+    phone_stream_url: Optional[str] = None
+    phone_line_x1: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    phone_line_y1: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    phone_line_x2: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    phone_line_y2: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    phone_inside_ref_x: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    phone_inside_ref_y: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    phone_hysteresis_margin: Optional[float] = Field(default=None, ge=0.002, le=0.25)
 
 
 class RtspTestRequest(BaseModel):
@@ -134,6 +153,42 @@ class LiveStatusOut(BaseModel):
     status: str
     source: Literal["webcam"] = "webcam"
     camera_index: int = 0
+    fps: float = 0.0
+    processed_frames: int = 0
+    frame_seq: int = 0
+    suppressed_duplicates: int = 0
+    event_seq: int = 0
+    last_event_type: Optional[Literal["ENTRY", "EXIT"]] = None
+    line_x1: float
+    line_y1: float
+    line_x2: float
+    line_y2: float
+    inside_ref_x: float
+    inside_ref_y: float
+    active_tracks: List[TrackBoxOut] = []
+    last_event_text: Optional[str] = None
+    error_message: Optional[str] = None
+
+
+class PhoneStartRequest(BaseModel):
+    phone_mode: Optional[Literal["BROWSER", "STREAM_URL"]] = None
+    stream_url: Optional[str] = None
+
+
+class PhoneTestUrlRequest(BaseModel):
+    stream_url: Optional[str] = None
+
+
+class PhoneStatusOut(BaseModel):
+    running: bool
+    status: str
+    phone_mode: Literal["BROWSER", "STREAM_URL"] = "BROWSER"
+    masked_stream_url: Optional[str] = None
+    connected: bool = False
+    https_ready: bool = False
+    lan_urls: List[str] = []
+    usb_url: str = ""
+    pairing_key: str = ""
     fps: float = 0.0
     processed_frames: int = 0
     frame_seq: int = 0

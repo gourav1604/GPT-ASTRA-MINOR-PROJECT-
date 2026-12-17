@@ -33,6 +33,12 @@ Copy-Item .env.example .env; docker compose up --build
 - **Must run locally (not in Docker):** The `Laptop camera` source uses OpenCV (`CAP_DSHOW`) to open your host Windows webcam directly, which Docker containers cannot access.
 - **Demo tip:** Play a bus video on your phone at full brightness in landscape orientation, hold the phone in front of the laptop camera, and avoid screen glare/reflections. Use **Camera Setup** to pick camera `0–3` and position the gate line.
 
+## Phone Camera (Live Mode)
+
+- **Browser Mode (No App Install):** Select **Phone camera → Phone Browser** in **Camera Setup**. Open the shown local `https://<LAN-IP>:8443/phone?key=...` link on your phone (same Wi-Fi or mobile hotspot), accept the self-signed local certificate warning once (**Advanced → Proceed**), allow camera access, and tap **Start Camera**. Over USB (`adb reverse tcp:8000 tcp:8000`), use the shown `http://localhost:8000/phone?key=...` fallback link.
+- **IP Camera App Fallback:** Select **Phone IP Camera / DroidCam URL** to pull an `http://` MJPEG or `rtsp://` feed (for example Android *IP Webcam* or *DroidCam*) directly via OpenCV.
+- Uses a separate normalized `[0, 1]` gate line so your saved video and laptop camera setups remain unchanged.
+
 ## Login Info
 
 Login accounts and passwords are configured via `.env` (see `.env.example` for variable names):

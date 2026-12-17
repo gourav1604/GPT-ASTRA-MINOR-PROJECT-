@@ -9,9 +9,10 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app import database as db_module
 from app.config import settings
-from app.routers import auth, cameras, events, live
+from app.routers import auth, cameras, events, live, phone
 from app.seed import get_seed_accounts
-from app.services.video_processor import camera_runner, live_runner
+from app.services.phone_ssl import phone_https_server
+from app.services.video_processor import camera_runner, live_runner, phone_runner
 
 
 @asynccontextmanager
@@ -19,17 +20,23 @@ async def lifespan(_app: FastAPI):
     settings.data_path.mkdir(parents=True, exist_ok=True)
     settings.uploads_path.mkdir(parents=True, exist_ok=True)
     settings.snapshots_path.mkdir(parents=True, exist_ok=True)
+    settings.certs_path.mkdir(parents=True, exist_ok=True)
     settings.models_path.mkdir(parents=True, exist_ok=True)
 
     db_module.ensure_bus_events_schema(db_module.engine)
     # Warm bcrypt seed accounts from .env
     get_seed_accounts()
+    if settings.APP_ENV != "test" and settings.PHONE_HTTPS_ENABLED:
+        phone_https_server.start(_app, settings.certs_path, settings.PHONE_HTTPS_PORT)
     try:
         yield
     finally:
+        phone_runner.stop()
+        phone_runner.stop_preview()
         live_runner.stop()
         live_runner.stop_preview()
         camera_runner.stop()
+        phone_https_server.stop()
 
 
 app = FastAPI(
@@ -63,6 +70,7 @@ app.include_router(auth.router)
 app.include_router(events.router)
 app.include_router(cameras.router)
 app.include_router(live.router)
+app.include_router(phone.router)
 
 
 @app.get("/api/health", tags=["Health"])

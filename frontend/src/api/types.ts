@@ -30,7 +30,7 @@ export interface EventSummary {
 }
 
 export interface CameraConfig {
-  source_type: "RECORDED_VIDEO" | "RTSP" | "WEBCAM";
+  source_type: "RECORDED_VIDEO" | "RTSP" | "WEBCAM" | "PHONE_CAMERA";
   masked_source_uri: string | null;
   has_source_configured: boolean;
   line_x1: number;
@@ -48,6 +48,16 @@ export interface CameraConfig {
   webcam_inside_ref_x: number;
   webcam_inside_ref_y: number;
   webcam_hysteresis_margin: number;
+  phone_mode: "BROWSER" | "STREAM_URL";
+  masked_phone_stream_url: string | null;
+  phone_key: string;
+  phone_line_x1: number;
+  phone_line_y1: number;
+  phone_line_x2: number;
+  phone_line_y2: number;
+  phone_inside_ref_x: number;
+  phone_inside_ref_y: number;
+  phone_hysteresis_margin: number;
 }
 
 export interface RtspTestResponse {
@@ -90,11 +100,65 @@ export interface MonitorStatus {
   error_message: string | null;
 }
 
+export interface PhoneStatus {
+  running: boolean;
+  status: string;
+  phone_mode: "BROWSER" | "STREAM_URL";
+  masked_stream_url: string | null;
+  connected: boolean;
+  https_ready: boolean;
+  lan_urls: string[];
+  usb_url: string;
+  pairing_key: string;
+  fps: number;
+  processed_frames: number;
+  frame_seq: number;
+  suppressed_duplicates: number;
+  event_seq: number;
+  last_event_type: "ENTRY" | "EXIT" | null;
+  line_x1: number;
+  line_y1: number;
+  line_x2: number;
+  line_y2: number;
+  inside_ref_x: number;
+  inside_ref_y: number;
+  active_tracks: TrackBox[];
+  last_event_text: string | null;
+  error_message: string | null;
+}
+
 export interface LiveStatus {
   running: boolean;
   status: string;
   source: "webcam";
   camera_index: number;
+  fps: number;
+  processed_frames: number;
+  frame_seq: number;
+  suppressed_duplicates: number;
+  event_seq: number;
+  last_event_type: "ENTRY" | "EXIT" | null;
+  line_x1: number;
+  line_y1: number;
+  line_x2: number;
+  line_y2: number;
+  inside_ref_x: number;
+  inside_ref_y: number;
+  active_tracks: TrackBox[];
+  last_event_text: string | null;
+  error_message: string | null;
+}
+
+export interface PhoneStatus {
+  running: boolean;
+  status: string;
+  phone_mode: "BROWSER" | "STREAM_URL";
+  masked_stream_url: string | null;
+  connected: boolean;
+  https_ready: boolean;
+  lan_urls: string[];
+  usb_url: string;
+  pairing_key: string;
   fps: number;
   processed_frames: number;
   frame_seq: number;
