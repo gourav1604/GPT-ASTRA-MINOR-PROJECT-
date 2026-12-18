@@ -11,12 +11,18 @@ export interface TokenResponse {
   user: User;
 }
 
+export type PunctualityCode = "EARLY" | "ON_TIME" | "LATE";
+
 export interface BusEventItem {
   id: number;
   event_type: "ENTRY" | "EXIT";
   label: "Entered" | "Exited";
   date: string;
   time: string;
+  punctuality: PunctualityCode | null;
+  punctuality_label: string;
+  schedule_delta_minutes: number | null;
+  schedule_detail: string;
   has_snapshot: boolean;
   snapshot_url: string | null;
 }
@@ -27,6 +33,54 @@ export interface EventSummary {
   exits_today: number;
   total_today: number;
   inside_now: number;
+  early_today: number;
+  on_time_today: number;
+  late_today: number;
+  schedule_window: string;
+}
+
+export type ReportPeriod = "daily" | "weekly" | "monthly";
+
+export interface DailyScheduleRow {
+  date_iso: string;
+  date_label: string;
+  day_name: string;
+  entries: number;
+  exits: number;
+  early_count: number;
+  on_time_count: number;
+  late_count: number;
+  flagged_late: boolean;
+  flag_reason: string | null;
+  late_times: string[];
+}
+
+export interface TimeSlotRow {
+  slot_key: string;
+  slot_label: string;
+  category: PunctualityCode;
+  arrivals: number;
+  share_pct: number;
+  flagged_late: boolean;
+  flag_reason: string | null;
+}
+
+export interface ScheduleReport {
+  period: ReportPeriod;
+  period_label: string;
+  start_date: string;
+  end_date: string;
+  schedule_window: string;
+  total_entries: number;
+  total_exits: number;
+  early_count: number;
+  on_time_count: number;
+  late_count: number;
+  on_time_rate_pct: number;
+  flagged_days_count: number;
+  flagged_slots_count: number;
+  daily_breakdown: DailyScheduleRow[];
+  time_slots: TimeSlotRow[];
 }
 
 export interface CameraConfig {

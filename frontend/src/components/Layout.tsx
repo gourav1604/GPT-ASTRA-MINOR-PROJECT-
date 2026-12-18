@@ -94,7 +94,7 @@ export const Layout: React.FC = () => {
 
   return (
     <div className="min-h-screen flex bg-slate-50 text-slate-900">
-      <aside className="hidden lg:block shrink-0">
+      <aside className="hidden lg:block shrink-0 print:hidden">
         <div className="sticky top-0 h-screen">
           <SidebarContent />
         </div>
@@ -118,7 +118,7 @@ export const Layout: React.FC = () => {
       )}
 
       <div className="flex-1 flex flex-col min-w-0">
-        <header className="sticky top-0 z-30 h-16 bg-white border-b border-slate-200 px-4 lg:px-6 flex items-center justify-between gap-4">
+        <header className="sticky top-0 z-30 h-16 bg-white border-b border-slate-200 px-4 lg:px-6 flex items-center justify-between gap-4 print:hidden">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"

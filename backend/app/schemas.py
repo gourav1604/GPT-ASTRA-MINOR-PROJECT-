@@ -27,6 +27,10 @@ class BusEventOut(BaseModel):
     label: Literal["Entered", "Exited"]
     date: str
     time: str
+    punctuality: Optional[Literal["EARLY", "ON_TIME", "LATE"]] = None
+    punctuality_label: str = "Exit Log"
+    schedule_delta_minutes: Optional[int] = None
+    schedule_detail: str = "—"
     has_snapshot: bool = False
     snapshot_url: Optional[str] = None
 
@@ -37,6 +41,52 @@ class EventSummaryOut(BaseModel):
     exits_today: int
     total_today: int
     inside_now: int
+    early_today: int = 0
+    on_time_today: int = 0
+    late_today: int = 0
+    schedule_window: str = "8:45 AM – 9:35 AM"
+
+
+class DailyScheduleRow(BaseModel):
+    date_iso: str
+    date_label: str
+    day_name: str
+    entries: int
+    exits: int
+    early_count: int
+    on_time_count: int
+    late_count: int
+    flagged_late: bool = False
+    flag_reason: Optional[str] = None
+    late_times: List[str] = []
+
+
+class TimeSlotRow(BaseModel):
+    slot_key: str
+    slot_label: str
+    category: Literal["EARLY", "ON_TIME", "LATE"]
+    arrivals: int
+    share_pct: float
+    flagged_late: bool = False
+    flag_reason: Optional[str] = None
+
+
+class ScheduleReportOut(BaseModel):
+    period: Literal["daily", "weekly", "monthly"]
+    period_label: str
+    start_date: str
+    end_date: str
+    schedule_window: str
+    total_entries: int
+    total_exits: int
+    early_count: int
+    on_time_count: int
+    late_count: int
+    on_time_rate_pct: float
+    flagged_days_count: int
+    flagged_slots_count: int
+    daily_breakdown: List[DailyScheduleRow] = []
+    time_slots: List[TimeSlotRow] = []
 
 
 class CameraConfigOut(BaseModel):
