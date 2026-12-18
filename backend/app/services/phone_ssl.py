@@ -27,7 +27,7 @@ def get_lan_ipv4_addresses() -> List[str]:
             addr = ipaddress.IPv4Address(ip_str)
         except ipaddress.AddressValueError:
             return
-        if addr.is_loopback or addr.is_link_local:
+        if addr.is_loopback or addr.is_link_local or addr.is_unspecified or addr.is_multicast:
             return
         if ip_str not in ips:
             ips.append(ip_str)
@@ -239,7 +239,7 @@ class PhoneHttpsServer:
                 ssl_certfile=str(cert_path),
                 ssl_keyfile=str(key_path),
                 lifespan="off",
-                log_level="warning",
+                log_config=None,
                 access_log=False,
             )
             server = uvicorn.Server(config)

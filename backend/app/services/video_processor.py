@@ -7,6 +7,9 @@ import socket
 import sys
 import threading
 import time
+from datetime import datetime
+from functools import wraps
+from uuid import uuid4
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -16,13 +19,26 @@ import cv2
 import numpy as np
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.config import settings
+from app.config import DEMO_PATH, settings
 from app.security import mask_rtsp_url, validate_camera_stream_url
 from app.services.detector import ModelWeightsMissingError, YOLO11BusDetector
 from app.services.event_engine import CrossingEventEngine
 from app.services.geometry import VirtualLineConfig
 from app.services.phone_ssl import get_lan_ipv4_addresses, phone_https_server
 from app.services.tracker import BusTracker
+from app.services.time_utils import now_in_configured_tz
+
+
+_control_lock = threading.RLock()
+
+
+def serialized_control(fn):
+    """Only one source may start, stop, or change configuration at a time."""
+    @wraps(fn)
+    def locked(*args, **kwargs):
+        with _control_lock:
+            return fn(*args, **kwargs)
+    return locked
 
 
 ERR_CAMERA_NOT_FOUND = "Laptop camera not found. Try another camera number."
@@ -51,6 +67,9 @@ class PhoneStreamError(RuntimeError):
 class CameraConfig:
     source_type: str = "RECORDED_VIDEO"  # RECORDED_VIDEO | RTSP | WEBCAM | PHONE_CAMERA
     source_uri: Optional[str] = None
+    video_uri: Optional[str] = None
+    rtsp_uri: Optional[str] = None
+    recording_start: Optional[str] = None
     line_x1: float = 0.10
     line_y1: float = 0.55
     line_x2: float = 0.90
@@ -74,7 +93,7 @@ class CameraConfig:
     phone_line_x2: float = 0.90
     phone_line_y2: float = 0.55
     phone_inside_ref_x: float = 0.50
-    phone_inside_ref_y: float = 0.85
+    phone_inside_ref_y: float = 0.25
     phone_hysteresis_margin: float = 0.025
 
 
@@ -82,7 +101,15 @@ def _generate_phone_key() -> str:
     return secrets.token_urlsafe(12)
 
 
+_config_lock = threading.RLock()
+
+
 def load_camera_config() -> CameraConfig:
+    with _config_lock:
+        return _read_config()
+
+
+def _read_config() -> CameraConfig:
     path = settings.camera_config_path
     if path.exists():
         try:
@@ -90,6 +117,10 @@ def load_camera_config() -> CameraConfig:
             defaults = asdict(CameraConfig())
             defaults.update({k: v for k, v in raw.items() if k in defaults})
             cfg = CameraConfig(**defaults)
+            if cfg.source_uri and cfg.source_uri.lower().startswith(("rtsp://", "rtsps://")):
+                cfg.rtsp_uri = cfg.source_uri
+            elif cfg.source_uri:
+                cfg.video_uri = cfg.source_uri
             if not cfg.phone_key:
                 cfg.phone_key = _generate_phone_key()
                 save_camera_config(cfg)
@@ -106,10 +137,18 @@ def save_camera_config(cfg: CameraConfig) -> CameraConfig:
         cfg.phone_key = _generate_phone_key()
     path = settings.camera_config_path
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(asdict(cfg), indent=2), encoding="utf-8")
+    if cfg.source_type == "RTSP":
+        cfg.rtsp_uri = cfg.source_uri
+    elif cfg.source_type == "RECORDED_VIDEO":
+        cfg.video_uri = cfg.source_uri
+    with _config_lock:
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(asdict(cfg), indent=2), encoding="utf-8")
+        tmp.replace(path)
     return cfg
 
 
+@serialized_control
 def rotate_phone_key() -> CameraConfig:
     cfg = load_camera_config()
     cfg.phone_key = _generate_phone_key()
@@ -234,6 +273,9 @@ def _build_pipeline_components(
     line_cfg: VirtualLineConfig,
     conf_threshold: float,
     session_factory: sessionmaker[Session],
+    source_type: str,
+    session_id: str,
+    recording_start: datetime | None = None,
 ) -> tuple[YOLO11BusDetector, BusTracker, CrossingEventEngine, Session]:
     db = session_factory()
     try:
@@ -249,6 +291,10 @@ def _build_pipeline_components(
         engine = CrossingEventEngine(
             line_config=line_cfg,
             cooldown_sec=settings.DUPLICATE_EVENT_COOLDOWN_SEC,
+            source_type=source_type,
+            is_demo=source_type == "RECORDED_VIDEO",
+            session_id=session_id,
+            recording_start=recording_start,
         )
         return detector, tracker, engine, db
     except Exception:
@@ -359,7 +405,7 @@ def test_rtsp_connection(rtsp_url: str) -> tuple[bool, str]:
 
 def capture_preview_jpeg(source_uri: str) -> Optional[bytes]:
     """Capture first frame from a video or RTSP source and encode as JPEG bytes."""
-    cap = cv2.VideoCapture(source_uri)
+    cap = _open_video_capture(source_uri, source_uri.lower().startswith(("rtsp:", "rtsps:")))
     if not cap.isOpened():
         return None
     try:
@@ -379,8 +425,12 @@ class SingleCameraRunner:
         self._lock = threading.Lock()
         self._thread: Optional[threading.Thread] = None
         self._cancel_ev = threading.Event()
+        self._pause_ev = threading.Event()
+        self._source_fps = 0.0
+        self._recording_start: datetime | None = None
 
         self._running: bool = False
+        self._session_id: str | None = None
         self._status: str = "IDLE"
         self._source_type: str = "RECORDED_VIDEO"
         self._source_label: Optional[str] = None
@@ -423,6 +473,9 @@ class SingleCameraRunner:
             self._status = "IDLE"
             self._source_type = source_type
             self._source_label = source_label
+            self._session_id = None
+            self._source_fps = 0.0
+            self._recording_start = None
             self._processed_frames = 0
             self._total_frames = 0
             self._progress_pct = 0.0
@@ -432,9 +485,8 @@ class SingleCameraRunner:
             self._active_tracks = []
             self._last_event_text = None
             self._error_message = None
-            if jpeg_bytes is not None:
-                self._frame_jpeg = jpeg_bytes
-                self._frame_seq += 1
+            self._frame_jpeg = jpeg_bytes
+            self._frame_seq += 1
 
     def get_frame_jpeg(self) -> Optional[bytes]:
         with self._lock:
@@ -457,7 +509,12 @@ class SingleCameraRunner:
                 "running": self._running,
                 "status": self._status,
                 "source_type": cfg.source_type,
-                "source_label": self._source_label or masked_source_label(cfg),
+                "source_label": masked_source_label(cfg),
+                "source_fps": self._source_fps,
+                "duration_sec": self._total_frames / self._source_fps if self._source_fps else 0,
+                "recording_start": self._recording_start.isoformat() if self._recording_start else cfg.recording_start,
+                "is_demo": cfg.source_type == "RECORDED_VIDEO",
+                "demo_available": DEMO_PATH.is_file(),
                 "has_frame": self._frame_jpeg is not None,
                 "frame_seq": self._frame_seq,
                 "processed_frames": self._processed_frames,
@@ -465,6 +522,7 @@ class SingleCameraRunner:
                 "progress_pct": round(self._progress_pct, 1),
                 "fps": round(self._fps, 1),
                 "suppressed_duplicates": self._suppressed_duplicates,
+                "session_id": self._session_id,
                 "event_seq": self._event_seq,
                 "last_event_type": self._last_event_type,
                 "line_x1": cfg.line_x1,
@@ -482,18 +540,24 @@ class SingleCameraRunner:
         with self._lock:
             return self._running
 
+    @serialized_control
     def start(self, session_factory: Optional[sessionmaker[Session]] = None) -> Dict[str, Any]:
         from app import database as db_module
 
         cfg = load_camera_config()
-        if not cfg.source_uri:
-            raise ValueError("No video file or RTSP stream configured. Set one in Camera Setup first.")
-
         sf = session_factory or db_module.SessionLocal
 
         with self._lock:
-            if self._running or live_runner.is_running() or phone_runner.is_running():
+            if self._running or (self._thread and self._thread.is_alive()) or live_runner.is_running() or phone_runner.is_running():
                 raise RuntimeError("Another detection source is already running. Stop it first.")
+            if cfg.source_type not in ("RTSP", "RECORDED_VIDEO") or not cfg.source_uri:
+                raise ValueError("No video file or RTSP stream configured. Set one in Camera Setup first.")
+            self._session_id = uuid4().hex
+            self._frame_jpeg = None
+            self._recording_start = None
+            if cfg.source_type == "RECORDED_VIDEO":
+                self._recording_start = datetime.fromisoformat(cfg.recording_start) if cfg.recording_start else now_in_configured_tz()
+            self._pause_ev.clear()
             self._cancel_ev.clear()
             self._running = True
             self._status = "STARTING"
@@ -519,11 +583,26 @@ class SingleCameraRunner:
 
         return self.get_status()
 
+    @serialized_control
     def stop(self) -> Dict[str, Any]:
         with self._lock:
             if self._running:
                 self._cancel_ev.set()
                 self._status = "STOPPING"
+            thread = self._thread
+        if thread and thread.is_alive():
+            thread.join(timeout=6.0)
+        return self.get_status()
+
+    def pause(self, paused: bool) -> Dict[str, Any]:
+        with self._lock:
+            if not self._running or self._source_type != "RECORDED_VIDEO" or self._cancel_ev.is_set():
+                raise ValueError("Start a recorded video first.")
+            if paused:
+                self._pause_ev.set()
+            else:
+                self._pause_ev.clear()
+            self._status = "PAUSED" if paused else "RUNNING"
         return self.get_status()
 
     def _run_loop(self, cfg: CameraConfig, session_factory: sessionmaker[Session]) -> None:
@@ -542,6 +621,9 @@ class SingleCameraRunner:
                 line_cfg=line_cfg,
                 conf_threshold=settings.DETECTION_CONF_THRESHOLD,
                 session_factory=session_factory,
+                session_id=self._session_id,
+                source_type=cfg.source_type,
+                recording_start=self._recording_start,
             )
 
             source_path = cfg.source_uri or ""
@@ -559,14 +641,15 @@ class SingleCameraRunner:
 
             try:
                 fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
-                if fps <= 0.1 or fps > 120.0:
+                if not np.isfinite(fps) or fps <= 0.1 or fps > 120.0:
                     fps = 15.0
                 total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
                 if cfg.source_type == "RTSP" or total_frames <= 0:
                     total_frames = 0
 
                 with self._lock:
-                    self._status = "RUNNING"
+                    self._status = "PAUSED" if self._pause_ev.is_set() else "RUNNING"
+                    self._source_fps = fps
                     self._total_frames = total_frames
 
                 frame_stride = max(1, settings.FRAME_STRIDE)
@@ -578,20 +661,57 @@ class SingleCameraRunner:
                 flash_until = 0.0
                 flash_dir: Optional[str] = None
 
+                playback_start = last_tick
+                retries = 0
                 while not self._cancel_ev.is_set():
+                    if self._pause_ev.is_set():
+                        paused_at = time.monotonic()
+                        while self._pause_ev.is_set() and not self._cancel_ev.wait(.04):
+                            pass
+                        playback_start += time.monotonic() - paused_at
+                        continue
                     ok, frame = cap.read()
                     if not ok or frame is None:
+                        if cfg.source_type == "RTSP":
+                            if retries >= 5:
+                                raise ConnectionError("RTSP disconnected after five retries. Check camera and restart.")
+                            retries += 1
+                            with self._lock:
+                                self._status = "RECONNECTING"
+                                self._error_message = f"RTSP disconnected. Retrying ({retries}/5)."
+                                self._active_tracks = []
+                            cap.release()
+                            if self._cancel_ev.wait(min(4, retries)):
+                                break
+                            cap = _open_video_capture(source_path, is_rtsp=True)
+                            continue
                         if frame_idx == 0:
                             raise ValueError("Video source yielded zero readable frames.")
                         break
+                    if retries:
+                        retries = 0
+                        tracker = BusTracker(track_buffer=settings.TRACK_BUFFER_FRAMES)
+                        engine.tracks.clear()
+                        with self._lock:
+                            self._status = "RUNNING"
+                            self._error_message = None
 
                     if frame_idx % frame_stride == 0:
+                        # Media time, not CPU throughput, drives both playback and logging.
+                        media_time = frame_idx / fps
+                        if cfg.source_type == "RECORDED_VIDEO":
+                            pts = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000
+                            if np.isfinite(pts) and pts > 0:
+                                media_time = pts
+                            wait = playback_start + media_time - time.perf_counter()
+                            if wait > 0 and self._cancel_ev.wait(min(wait, 1.0)):
+                                break
                         work_frame, tracked, new_events = _process_frame_step(
                             frame=frame,
                             detector=detector,
                             tracker=tracker,
                             engine=engine,
-                            video_time_sec=frame_idx / fps,
+                            video_time_sec=media_time,
                             db=db,
                             max_width=max_width,
                         )
@@ -607,7 +727,9 @@ class SingleCameraRunner:
 
                         active_flash = flash_dir if now_tick <= flash_until else None
 
-                        if frame_idx == 0 or (now_tick - last_render) >= 0.25 or new_events:
+                        if frame_idx == 0:
+                            playback_start = now_tick
+                        if frame_idx == 0 or (now_tick - last_render) >= 0.08 or new_events:
                             annotated = _render_frame(work_frame, tracked, line_cfg, flash_direction=active_flash)
                             ok_enc, buf = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 82])
                             tracks_payload = _tracks_to_payload(tracked, fw, fh)
@@ -626,7 +748,7 @@ class SingleCameraRunner:
                                 self._suppressed_duplicates = engine.suppressed_duplicates_total
                                 self._active_tracks = tracks_payload
                                 if new_events:
-                                    self._event_seq += 1
+                                    self._event_seq += len(new_events)
                                     self._last_event_type = new_events[-1].event_type
                                 if engine.last_event_text:
                                     self._last_event_text = engine.last_event_text
@@ -687,10 +809,15 @@ def _render_frame(
         line_color = (68, 68, 239)
         line_thickness = 5
     else:
-        line_color = (20, 184, 166)
+        line_color = (255, 240, 80)
         line_thickness = 3
 
-    cv2.line(img, p1, p2, line_color, line_thickness)
+    for i in range(0, 50, 2):
+        def point(n):
+            return tuple(round(a + (b - a) * n / 50) for a, b in zip(p1, p2))
+        cv2.line(img, point(i), point(i + 1), line_color, line_thickness, cv2.LINE_AA)
+    for p in (p1, p2):
+        cv2.circle(img, p, 4, line_color, -1)
 
     rx, ry = int(line_cfg.inside_ref_x * fw), int(line_cfg.inside_ref_y * fh)
     cv2.circle(img, (rx, ry), 6, (16, 185, 129), -1)
@@ -698,16 +825,17 @@ def _render_frame(
 
     for t in tracked:
         x1, y1, x2, y2 = int(t.x1), int(t.y1), int(t.x2), int(t.y2)
-        cv2.rectangle(img, (x1, y1), (x2, y2), (56, 189, 248), 2)
+        box_color = (115, 108, 255) if flash_direction == "EXIT" else (148, 251, 62)
+        cv2.rectangle(img, (x1, y1), (x2, y2), box_color, 2)
         bx, by = int((t.x1 + t.x2) / 2.0), int(t.y2)
         cv2.circle(img, (bx, by), 4, (20, 184, 166), -1)
         cv2.putText(
             img,
-            f"Bus #{t.track_id} ({t.conf:.2f})",
+            f"BUS {t.conf:.0%}",
             (max(4, x1), max(20, y1 - 8)),
             cv2.FONT_HERSHEY_SIMPLEX,
             0.58,
-            (56, 189, 248),
+            box_color,
             2,
             cv2.LINE_AA,
         )
@@ -737,6 +865,7 @@ class LiveWebcamRunner:
 
         self._latest_raw: Optional[Tuple[np.ndarray, float]] = None
         self._running: bool = False
+        self._session_id: str | None = None
         self._status: str = "IDLE"
         self._camera_index: int = 0
         self._fps: float = 0.0
@@ -813,6 +942,7 @@ class LiveWebcamRunner:
                 "processed_frames": self._processed_frames,
                 "frame_seq": self._frame_seq,
                 "suppressed_duplicates": self._suppressed_duplicates,
+                "session_id": self._session_id,
                 "event_seq": self._event_seq,
                 "last_event_type": self._last_event_type,
                 "line_x1": cfg.webcam_line_x1,
@@ -832,6 +962,7 @@ class LiveWebcamRunner:
                 self._frame_cond.wait(timeout=timeout)
             return self._running, self._frame_seq, self._frame_jpeg
 
+    @serialized_control
     def start(
         self,
         camera_index: Optional[int] = None,
@@ -866,6 +997,8 @@ class LiveWebcamRunner:
                 line_cfg=line_cfg,
                 conf_threshold=settings.LIVE_CONF_THRESHOLD,
                 session_factory=sf,
+                source_type="WEBCAM",
+                session_id=uuid4().hex,
             )
         except Exception as exc:
             self.set_error(str(exc))
@@ -879,6 +1012,7 @@ class LiveWebcamRunner:
             raise
 
         if cfg.camera_index != target_idx or cfg.source_type != "WEBCAM":
+            cfg.source_uri = None
             cfg.source_type = "WEBCAM"
             cfg.camera_index = target_idx
             save_camera_config(cfg)
@@ -889,6 +1023,8 @@ class LiveWebcamRunner:
         with self._lock:
             self._stop_ev.clear()
             self._latest_raw = None
+            self._session_id = engine.session_id
+            self._frame_jpeg = None
             self._running = True
             self._status = "RUNNING"
             self._camera_index = target_idx
@@ -917,6 +1053,7 @@ class LiveWebcamRunner:
 
         return self.get_status()
 
+    @serialized_control
     def stop(self) -> Dict[str, Any]:
         with self._lock:
             was_running = self._running
@@ -1045,7 +1182,7 @@ class LiveWebcamRunner:
                     self._suppressed_duplicates = engine.suppressed_duplicates_total
                     self._active_tracks = tracks_payload
                     if new_events:
-                        self._event_seq += 1
+                        self._event_seq += len(new_events)
                         self._last_event_type = new_events[-1].event_type
                     if engine.last_event_text:
                         self._last_event_text = engine.last_event_text
@@ -1152,6 +1289,7 @@ class PhoneCameraRunner:
         self._started_monotonic: float = 0.0
         self._seen_frame_in_session: bool = False
         self._running: bool = False
+        self._session_id: str | None = None
         self._status: str = "IDLE"
         self._phone_mode: str = "BROWSER"
         self._masked_stream_url: Optional[str] = None
@@ -1238,6 +1376,8 @@ class PhoneCameraRunner:
 
         with self._lock:
             is_running = self._running
+            if is_running and self._phone_mode != "BROWSER":
+                raise ValueError("Phone browser is inactive while an IP stream is running.")
             last_event = self._last_event_text
             status_val = self._status
             self._latest_raw = (small, now)
@@ -1281,11 +1421,11 @@ class PhoneCameraRunner:
         https_ready = phone_https_server.is_running()
         lan_ips = get_lan_ipv4_addresses()
         lan_urls = (
-            [f"https://{ip}:{settings.PHONE_HTTPS_PORT}/phone?key={cfg.phone_key}" for ip in lan_ips]
+            [f"https://{ip}:{settings.PHONE_HTTPS_PORT}/phone#key={cfg.phone_key}" for ip in lan_ips]
             if https_ready
             else []
         )
-        usb_url = f"http://localhost:8000/phone?key={cfg.phone_key}"
+        usb_url = f"http://localhost:{settings.DASHBOARD_PORT}/phone#key={cfg.phone_key}"
 
         with self._lock:
             mode = self._phone_mode if self._running else cfg.phone_mode
@@ -1313,6 +1453,7 @@ class PhoneCameraRunner:
                 "processed_frames": self._processed_frames,
                 "frame_seq": self._frame_seq,
                 "suppressed_duplicates": self._suppressed_duplicates,
+                "session_id": self._session_id,
                 "event_seq": self._event_seq,
                 "last_event_type": self._last_event_type,
                 "line_x1": cfg.phone_line_x1,
@@ -1326,6 +1467,7 @@ class PhoneCameraRunner:
                 "error_message": self._error_message,
             }
 
+    @serialized_control
     def start(
         self,
         phone_mode: Optional[str] = None,
@@ -1381,6 +1523,8 @@ class PhoneCameraRunner:
                 line_cfg=line_cfg,
                 conf_threshold=settings.LIVE_CONF_THRESHOLD,
                 session_factory=sf,
+                source_type="PHONE_CAMERA",
+                session_id=uuid4().hex,
             )
         except Exception as exc:
             if cap is not None:
@@ -1397,6 +1541,7 @@ class PhoneCameraRunner:
             config_changed = True
         if config_changed:
             cfg.source_type = "PHONE_CAMERA"
+            cfg.source_uri = None
             cfg.phone_mode = target_mode
             save_camera_config(cfg)
 
@@ -1418,6 +1563,8 @@ class PhoneCameraRunner:
                 and self._last_browser_frame_at > 0
                 and (now_start - self._last_browser_frame_at) <= 2.0
             )
+            self._session_id = engine.session_id
+            self._frame_jpeg = None
             self._running = True
             self._status = "RUNNING"
             self._phone_mode = target_mode
@@ -1451,6 +1598,7 @@ class PhoneCameraRunner:
 
         return self.get_status()
 
+    @serialized_control
     def stop(self) -> Dict[str, Any]:
         with self._lock:
             was_running = self._running
@@ -1551,19 +1699,24 @@ class PhoneCameraRunner:
                 if raw_entry is None:
                     if mode == "BROWSER" and seen_browser:
                         if (loop_start - last_browser_seen) >= self._no_frame_timeout_sec:
-                            self._stop_ev.set()
                             with self._lock:
-                                self._running = False
-                                self._status = "ERROR"
+                                self._status = "RECONNECTING"
                                 self._error_message = ERR_PHONE_TIMEOUT
                                 self._active_tracks = []
+                                self._frame_jpeg = None
                                 self._frame_cond.notify_all()
-                            break
-                    time.sleep(0.01)
+                    self._stop_ev.wait(0.04 if self._status == "RECONNECTING" else 0.01)
                     continue
 
                 frame, captured_at = raw_entry
                 last_consumed_ts = captured_at
+                if self._status == "RECONNECTING":
+                    # A moving bus may have left the frame while the phone was offline.
+                    tracker = BusTracker(track_buffer=settings.TRACK_BUFFER_FRAMES)
+                    engine.tracks.clear()
+                    with self._lock:
+                        self._status = "RUNNING"
+                        self._error_message = None
                 last_browser_seen = time.monotonic()
 
                 work_frame, tracked, new_events = _process_frame_step(
@@ -1599,7 +1752,7 @@ class PhoneCameraRunner:
                     self._suppressed_duplicates = engine.suppressed_duplicates_total
                     self._active_tracks = tracks_payload
                     if new_events:
-                        self._event_seq += 1
+                        self._event_seq += len(new_events)
                         self._last_event_type = new_events[-1].event_type
                     if engine.last_event_text:
                         self._last_event_text = engine.last_event_text

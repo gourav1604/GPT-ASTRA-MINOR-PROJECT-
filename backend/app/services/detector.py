@@ -7,7 +7,7 @@ from typing import List
 import numpy as np
 
 from app.config import settings
-from app.services.tracker import DetectionBox
+from app.services.tracker import TRACK_LOW_THRESHOLD, DetectionBox
 
 
 class ModelWeightsMissingError(RuntimeError):
@@ -39,7 +39,9 @@ class YOLO11BusDetector:
         results = self.model.predict(
             source=frame_bgr,
             classes=[self.BUS_CLASS_ID],
-            conf=self.conf_threshold,
+            # ByteTrack needs these lower-confidence candidates for its
+            # second matching pass when a bus is partially obscured.
+            conf=min(self.conf_threshold, TRACK_LOW_THRESHOLD),
             verbose=False,
         )
         boxes_out: List[DetectionBox] = []

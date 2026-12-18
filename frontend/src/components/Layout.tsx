@@ -1,179 +1,131 @@
-import React, { useEffect, useState } from "react";
-import { NavLink, Outlet } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { NavLink, Outlet, useLocation } from "react-router-dom";
 import {
-  Bus,
-  Camera,
-  ClipboardList,
-  LogOut,
-  Menu,
-  Radio,
-  X,
+  ChartColumn, ChevronDown, ClipboardList, Clock, LayoutGrid, LogOut,
+  Menu, Settings, ShieldCheck, SlidersHorizontal, Video, X,
 } from "lucide-react";
-import { apiRequest } from "../api/client";
 import { useAuth } from "../context/AuthContext";
-import { formatClock12h } from "../utils/time";
+import { useWorkspace } from "../context/WorkspaceContext";
+import type { DataSource } from "../api/types";
+import { ErrorState } from "./StateViews";
 
-export const Layout: React.FC = () => {
-  const { user, logout } = useAuth();
-  const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [nowStr, setNowStr] = useState(() => formatClock12h(new Date()));
-  const [apiOnline, setApiOnline] = useState<boolean>(true);
+const monitoring = [
+  { path: "/", label: "Dashboard", Icon: LayoutGrid },
+  { path: "/live", label: "Live Monitor", Icon: Video },
+  { path: "/register", label: "Event Register", Icon: ClipboardList },
+  { path: "/reports", label: "Reports", Icon: ChartColumn },
+];
+const system = [
+  { path: "/camera", label: "Camera Setup", Icon: SlidersHorizontal },
+  { path: "/settings", label: "Settings", Icon: Settings },
+];
 
-  const navItems = [
-    { to: "/", label: "Event Log", icon: ClipboardList, end: true },
-    { to: "/live", label: "Live Monitor", icon: Radio, end: false },
-    ...(user?.role === "admin"
-      ? [{ to: "/camera", label: "Camera Setup", icon: Camera, end: false }]
-      : []),
-  ];
+export function Wordmark() {
+  return (
+    <div className="wordmark">
+      <svg className="mark" viewBox="0 0 40 40" fill="currentColor" aria-hidden="true">
+        <path d="M1 35 17.2 4.3Q18 3 19.2 3h3.5L10 29.5 7.2 35ZM24.6 6.1 39 35h-8.8l-7.6-15.7-3.1 6.5h-7L22.9 5.7q.8-1.4 1.7.4Z"/>
+        <path d="M12.7 29h11.6l3 6H9.6Z"/>
+      </svg>
+      <div className="brand-text">
+        <div className="brand">ASTRA <span>AI</span></div>
+        <div className="tag">SISTec Campus</div>
+      </div>
+    </div>
+  );
+}
+
+function PageHeader({ title }: { title: string }) {
+  const { settings, source, setSource } = useWorkspace();
+  const { pathname } = useLocation();
+  const [clock, setClock] = useState(new Date());
+  const zone = settings?.timezone;
+  const sortable = ["/", "/register", "/reports"].includes(pathname);
 
   useEffect(() => {
-    const timer = window.setInterval(() => {
-      setNowStr(formatClock12h(new Date()));
-    }, 5000);
+    const timer = window.setInterval(() => setClock(new Date()), 1000);
     return () => window.clearInterval(timer);
   }, []);
 
+  return (
+    <header className="row page-head">
+      <div>
+        <h1 aria-live="polite">{title}</h1>
+        <p className="date">{clock.toLocaleDateString("en-GB", { dateStyle: "full", timeZone: zone })}</p>
+      </div>
+      <div className="group status">
+        <label className={`group mode ${source}`} title={sortable ? "Choose which records to show" : undefined}>
+          {source === "demo" ? "Demo mode" : "Live data"}
+          {sortable && <>
+            <ChevronDown size={12} />
+            <select aria-label="Record source" value={source} onChange={(e) => setSource(e.target.value as DataSource)}>
+              <option value="demo">Demo · recorded video</option>
+              <option value="live">Live · camera records</option>
+            </select>
+          </>}
+        </label>
+        <span className="group clock" title={zone}>
+          <Clock size={16} />
+          {clock.toLocaleTimeString("en-US", {
+            hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: true, timeZone: zone,
+          })}
+        </span>
+      </div>
+    </header>
+  );
+}
+
+export function Layout() {
+  const { user, logout } = useAuth();
+  const { pathname } = useLocation();
+  const [expanded, setExpanded] = useState(false);
+  const [error, setError] = useState("");
+  const title = [...monitoring, ...system].find((item) => item.path === pathname)?.label || "Dashboard";
+
   useEffect(() => {
-    let mounted = true;
-    const pollHealth = async () => {
-      try {
-        const res = await apiRequest<{ status: string }>("/api/health");
-        if (mounted) setApiOnline(res.status === "ok");
-      } catch {
-        if (mounted) setApiOnline(false);
-      }
-    };
-    void pollHealth();
-    const id = window.setInterval(() => void pollHealth(), 15000);
-    return () => {
-      mounted = false;
-      window.clearInterval(id);
-    };
-  }, []);
+    document.title = `${title} · ASTRA AI`;
+    window.scrollTo(0, 0);
+    setExpanded(false);
+  }, [title]);
 
-  const SidebarContent = () => (
-    <div className="flex flex-col h-full bg-slate-900 text-slate-100 w-60 border-r border-slate-800">
-      <div className="px-5 py-5 border-b border-slate-800 flex items-center gap-3">
-        <div className="w-9 h-9 rounded-xl bg-teal-600/20 border border-teal-500/40 flex items-center justify-center text-teal-400">
-          <Bus className="w-5 h-5" />
-        </div>
-        <div className="min-w-0">
-          <p className="text-[11px] uppercase tracking-widest text-teal-400 font-bold">Campus Gate</p>
-          <p className="text-sm font-bold text-white truncate">Bus Time Logger</p>
-        </div>
-      </div>
-
-      <nav className="flex-1 px-3 py-4 space-y-1" aria-label="Primary Navigation">
-        {navItems.map(({ to, label, icon: Icon, end }) => (
-          <NavLink
-            key={to}
-            to={to}
-            end={end}
-            onClick={() => setSidebarOpen(false)}
-            className={({ isActive }) =>
-              `flex items-center gap-3 px-3.5 py-2.5 rounded-lg text-sm font-medium transition ${
-                isActive
-                  ? "bg-teal-600 text-white shadow-sm"
-                  : "text-slate-300 hover:bg-slate-800 hover:text-white"
-              }`
-            }
-          >
-            <Icon className="w-4 h-4 shrink-0" />
-            <span>{label}</span>
-          </NavLink>
-        ))}
-      </nav>
-
-      <div className="p-4 border-t border-slate-800 text-[11px] text-slate-400">
-        <p className="font-semibold text-slate-300">YOLO11 + ByteTrack</p>
-        <p className="text-slate-500 mt-0.5">Entry / Exit Time Logger</p>
-      </div>
-    </div>
+  const link = ({ path, label, Icon }: typeof monitoring[number]) => (
+    <NavLink end className="navitem" key={path} to={path} aria-label={label} title={label} onClick={() => setExpanded(false)}>
+      <Icon size={17} /><span>{label}</span>
+    </NavLink>
   );
 
   return (
-    <div className="min-h-screen flex bg-slate-50 text-slate-900">
-      <aside className="hidden lg:block shrink-0 print:hidden">
-        <div className="sticky top-0 h-screen">
-          <SidebarContent />
+    <div className="shell">
+      <aside className={`sidebar ${expanded ? "expanded" : ""}`} aria-label="ASTRA navigation"
+        onKeyDown={(e) => { if (e.key === "Escape") setExpanded(false); }}>
+        <Wordmark />
+        <nav className="navset" aria-label="Monitoring">
+          <div className="section-label">Monitoring</div>
+          {monitoring.map(link)}
+        </nav>
+        <button type="button" className="menu-btn" aria-expanded={expanded} aria-label="Toggle navigation"
+          onClick={() => setExpanded(!expanded)}>{expanded ? <X size={19} /> : <Menu size={19} />}</button>
+        <nav className="navset secondary" aria-label="System">
+          <div className="section-label">System</div>
+          {system.filter(({ path }) => path !== "/camera" || user?.role === "admin").map(link)}
+        </nav>
+        <div className="user">
+          <span className="userbadge"><ShieldCheck size={17} /></span>
+          <div title={user?.username}>
+            <strong>Guard Room</strong>
+            <small>{user?.role === "admin" ? "Administrator" : "Operator"}</small>
+          </div>
+          <button type="button" aria-label="Sign out" className="logout-btn" title="Sign out"
+            onClick={() => {setExpanded(false); logout().catch((err) => setError(err.message));}}>
+            <LogOut size={17} />
+          </button>
         </div>
       </aside>
-
-      {sidebarOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden flex">
-          <div className="fixed inset-0 bg-slate-950/60" onClick={() => setSidebarOpen(false)} />
-          <div className="relative z-10 h-full">
-            <SidebarContent />
-            <button
-              type="button"
-              aria-label="Close navigation"
-              onClick={() => setSidebarOpen(false)}
-              className="absolute top-4 right-3 p-1.5 rounded-lg bg-slate-800 text-slate-200"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-        </div>
-      )}
-
-      <div className="flex-1 flex flex-col min-w-0">
-        <header className="sticky top-0 z-30 h-16 bg-white border-b border-slate-200 px-4 lg:px-6 flex items-center justify-between gap-4 print:hidden">
-          <div className="flex items-center gap-3 min-w-0">
-            <button
-              type="button"
-              aria-label="Open navigation menu"
-              onClick={() => setSidebarOpen(true)}
-              className="lg:hidden p-2 rounded-lg border border-slate-200 text-slate-600"
-            >
-              <Menu className="w-5 h-5" />
-            </button>
-            <div className="min-w-0">
-              <h1 className="text-sm sm:text-base font-bold text-slate-900 truncate">
-                Bus Entry/Exit Time Logger
-              </h1>
-              <div className="flex items-center gap-2 text-xs text-slate-500">
-                <span
-                  className={`inline-block w-2 h-2 rounded-full ${
-                    apiOnline ? "bg-emerald-500" : "bg-rose-500"
-                  }`}
-                />
-                <span>{apiOnline ? "System Online" : "API Offline"}</span>
-              </div>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-3">
-            <div className="hidden sm:flex items-center px-3 py-1.5 rounded-lg bg-slate-100 text-xs font-mono tabular-nums text-slate-700">
-              {nowStr}
-            </div>
-
-            {user && (
-              <div className="flex items-center gap-2.5 pl-2 border-l border-slate-200">
-                <div className="hidden md:block text-right">
-                  <p className="text-xs font-semibold text-slate-900 leading-tight">{user.username}</p>
-                  <p className="text-[11px] uppercase tracking-wider font-semibold text-teal-600">
-                    {user.role}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={logout}
-                  title="Sign Out"
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-slate-200 text-slate-700 hover:bg-slate-100"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Sign Out</span>
-                </button>
-              </div>
-            )}
-          </div>
-        </header>
-
-        <main className="flex-1 p-4 lg:p-6 max-w-6xl w-full mx-auto">
-          <Outlet />
-        </main>
-      </div>
+      <main className="content">
+        <PageHeader title={title} />
+        {error && <ErrorState message={error} />}
+        <Outlet />
+      </main>
     </div>
   );
-};
+}

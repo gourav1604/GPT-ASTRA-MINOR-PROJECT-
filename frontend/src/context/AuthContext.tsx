@@ -1,5 +1,5 @@
-import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
-import { ApiError, apiRequest, getStoredToken, setStoredToken } from "../api/client";
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
+import { ApiError, apiRequest, apiResponse } from "../api/client";
 import type { TokenResponse, User } from "../api/types";
 
 interface AuthContextValue {
@@ -7,56 +7,49 @@ interface AuthContextValue {
   loading: boolean;
   offline: boolean;
   login: (username: string, password: string) => Promise<void>;
-  logout: () => void;
+  logout: () => Promise<void>;
   refreshUser: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
 
-export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [offline, setOffline] = useState<boolean>(false);
+  const [loading, setLoading] = useState(true);
+  const [offline, setOffline] = useState(false);
 
   const refreshUser = useCallback(async () => {
-    const token = getStoredToken();
-    if (!token) {
-      setUser(null);
-      setLoading(false);
-      return;
-    }
     try {
-      const me = await apiRequest<User>("/api/auth/me");
-      setUser(me);
+      setUser(await apiRequest<User>("/api/auth/me"));
       setOffline(false);
     } catch (err) {
-      if (err instanceof ApiError && err.isOffline) {
-        setOffline(true);
-      } else {
-        setStoredToken(null);
-        setUser(null);
-      }
+      setUser(null);
+      setOffline(!(err instanceof ApiError) || (err.status !== 401 && err.status !== 403));
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
+    // Discard credentials left by older versions.
+    localStorage.removeItem("bus_logger_jwt_token");
     void refreshUser();
+    const expire = () => setUser(null);
+    window.addEventListener("astra:expired", expire);
+    return () => window.removeEventListener("astra:expired", expire);
   }, [refreshUser]);
 
   const login = async (username: string, password: string) => {
-    const resp = await apiRequest<TokenResponse>("/api/auth/login", {
+    const response = await apiRequest<TokenResponse>("/api/auth/login", {
       method: "POST",
       body: JSON.stringify({ username, password }),
     });
-    setStoredToken(resp.access_token);
-    setUser(resp.user);
+    setUser(response.user);
     setOffline(false);
   };
 
-  const logout = () => {
-    setStoredToken(null);
+  const logout = async () => {
+    await apiResponse("/api/auth/logout", { method: "POST" });
     setUser(null);
   };
 
@@ -65,9 +58,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       {children}
     </AuthContext.Provider>
   );
-};
+}
 
-export function useAuth(): AuthContextValue {
+export function useAuth() {
   const ctx = useContext(AuthContext);
   if (!ctx) throw new Error("useAuth must be used inside AuthProvider");
   return ctx;

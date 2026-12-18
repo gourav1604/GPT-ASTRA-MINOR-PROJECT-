@@ -1,863 +1,289 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowLeftRight, Check, Copy, Laptop, RefreshCw, Save, Smartphone, Trash2, Upload, Wifi } from "lucide-react";
-import { ApiError, apiRequest, fetchAuthorizedFrameBlobUrl, getStoredToken } from "../api/client";
-import type { CameraConfig, PhoneStatus, RtspTestResponse } from "../api/types";
-import { ErrorState, LoadingState, OfflineState, PermissionDeniedState } from "../components/StateViews";
-import { CalibrationValues, VirtualLineCanvas } from "../components/VirtualLineCanvas";
+import { useEffect, useState } from "react";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { ArrowLeftRight, Film, Laptop, RefreshCw, Save, Smartphone, Upload, Video } from "lucide-react";
+import { apiRequest } from "../api/client";
+import type { RtspTestResponse } from "../api/types";
+import {
+  activeSource, message, selectCamera, selectDemo, sourceFromView, sourceNames, useCameraStatus,
+  useFrame, viewNames, type CameraSettings, type Source,
+} from "../components/camera";
+import { PhonePairing } from "../components/PhonePairing";
+import { ErrorState, LoadingState, PermissionDeniedState } from "../components/StateViews";
+import { flipLine, normal, VirtualLineCanvas, type Line } from "../components/VirtualLineCanvas";
 import { useAuth } from "../context/AuthContext";
+import { useWorkspace } from "../context/WorkspaceContext";
+import "../components/monitor.css";
 
-export const CameraSetupPage: React.FC = () => {
-  const { user } = useAuth();
-  const isAdmin = user?.role === "admin";
+const icons = { RECORDED_VIDEO: Film, RTSP: Video, WEBCAM: Laptop, PHONE_CAMERA: Smartphone };
+const tabs: Source[] = ["RECORDED_VIDEO", "PHONE_CAMERA", "WEBCAM", "RTSP"];
+const prefix = (source: Source) => source === "WEBCAM" ? "webcam_" : source === "PHONE_CAMERA" ? "phone_" : "";
 
-  const [config, setConfig] = useState<CameraConfig | null>(null);
-  const [sourceType, setSourceType] = useState<"RECORDED_VIDEO" | "RTSP" | "WEBCAM" | "PHONE_CAMERA">("RECORDED_VIDEO");
-  const [rtspUrl, setRtspUrl] = useState("");
-  const [cameraIndex, setCameraIndex] = useState(0);
-  const [phoneMode, setPhoneMode] = useState<"BROWSER" | "STREAM_URL">("BROWSER");
-  const [phoneStreamUrl, setPhoneStreamUrl] = useState("");
-  const [phoneStatus, setPhoneStatus] = useState<PhoneStatus | null>(null);
-  const [phoneTest, setPhoneTest] = useState<RtspTestResponse | null>(null);
-  const [phonePreviewError, setPhonePreviewError] = useState<string | null>(null);
-  const [phonePreviewAttempt, setPhonePreviewAttempt] = useState(0);
-  const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
-  const [calibration, setCalibration] = useState<CalibrationValues>({
-    line_x1: 0.1,
-    line_y1: 0.55,
-    line_x2: 0.9,
-    line_y2: 0.55,
-    inside_ref_x: 0.5,
-    inside_ref_y: 0.85,
-  });
-  const [margin, setMargin] = useState(0.025);
-  const [webcamCalibration, setWebcamCalibration] = useState<CalibrationValues>({
-    line_x1: 0.1,
-    line_y1: 0.55,
-    line_x2: 0.9,
-    line_y2: 0.55,
-    inside_ref_x: 0.5,
-    inside_ref_y: 0.85,
-  });
-  const [webcamMargin, setWebcamMargin] = useState(0.025);
-  const [phoneCalibration, setPhoneCalibration] = useState<CalibrationValues>({
-    line_x1: 0.1,
-    line_y1: 0.55,
-    line_x2: 0.9,
-    line_y2: 0.55,
-    inside_ref_x: 0.5,
-    inside_ref_y: 0.85,
-  });
-  const [phoneMargin, setPhoneMargin] = useState(0.025);
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
-  const previewUrlRef = useRef<string | null>(null);
-  const [webcamPreviewError, setWebcamPreviewError] = useState<string | null>(null);
-  const [webcamPreviewAttempt, setWebcamPreviewAttempt] = useState(0);
+function getLine(config: CameraSettings, source: Source): Line {
+  const key = prefix(source);
+  return {
+    line_x1: config[`${key}line_x1`], line_y1: config[`${key}line_y1`],
+    line_x2: config[`${key}line_x2`], line_y2: config[`${key}line_y2`],
+    inside_ref_x: config[`${key}inside_ref_x`], inside_ref_y: config[`${key}inside_ref_y`],
+    hysteresis_margin: config[`${key}hysteresis_margin`],
+  };
+}
 
-  const [loading, setLoading] = useState(true);
-  const [offline, setOffline] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [uploading, setUploading] = useState(false);
-  const [rtspTest, setRtspTest] = useState<RtspTestResponse | null>(null);
-  const [confirmClearOpen, setConfirmClearOpen] = useState(false);
-  const [clearingLogs, setClearingLogs] = useState(false);
+function moveLine(line: Line, y: number): Line {
+  const shift = y - (line.line_y1 + line.line_y2) / 2;
+  const shifted = { ...line, line_y1: line.line_y1 + shift, line_y2: line.line_y2 + shift,
+    inside_ref_y: Math.min(.98, Math.max(.02, line.inside_ref_y + shift)) };
+  return shifted;
+}
 
-  const refreshPreviewFrame = useCallback(async () => {
-    const url = await fetchAuthorizedFrameBlobUrl(`/api/monitor/frame?ts=${Date.now()}`);
-    if (url) {
-      if (previewUrlRef.current) {
-        URL.revokeObjectURL(previewUrlRef.current);
-      }
-      previewUrlRef.current = url;
-      setPreviewUrl(url);
+function CameraForm({ initial }: { initial: CameraSettings }) {
+  const [params] = useSearchParams();
+  const navigate = useNavigate();
+  const { setSource, settings } = useWorkspace();
+  const { cameras, error: statusError, refresh } = useCameraStatus(false);
+  const [config, setConfig] = useState(initial);
+  const [source, choose] = useState<Source>(() => sourceFromView(params) ?? initial.source_type);
+  const [line, setLine] = useState(() => getLine(initial, source));
+  const [recording, setRecording] = useState(initial.recording_start?.slice(0, 19) ?? "");
+  const [phoneMode, setMode] = useState(initial.phone_mode);
+  const [cameraIndex, setIndex] = useState(initial.camera_index);
+  const [url, setUrl] = useState("");
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [attempt, retry] = useState(0);
+  const [failedUrl, setFailed] = useState("");
+  const recorded = source === "RECORDED_VIDEO";
+  const phone = source === "PHONE_CAMERA";
+  const webcam = source === "WEBCAM";
+  const rtsp = source === "RTSP";
+  const browser = phone && phoneMode === "BROWSER";
+  const savedUrl = phone ? config.masked_phone_stream_url : config.masked_rtsp_uri;
+  const selected = config.source_type === source;
+  const current = cameras && activeSource(cameras);
+  const locked = !!busy || !!current || !cameras || !!statusError;
+  const sessionLink = `/live?view=${viewNames[source]}`;
+  const canPreviewVideo = selected && ((recorded && config.masked_video_uri) || (rtsp && config.masked_rtsp_uri && !url));
+  const still = useFrame(!current && canPreviewVideo ? `/api/monitor/frame?preview=1&attempt=${attempt}` : null);
+
+  useEffect(() => { setSource(recorded ? "demo" : "live"); }, [recorded, setSource]);
+
+  let preview = still;
+  if (!current) {
+    if (webcam) preview = `/api/live/stream?preview=1&camera_index=${cameraIndex}&attempt=${attempt}`;
+    if (phone && (browser ? cameras?.phone.connected : (savedUrl && !url))) {
+      preview = `/api/phone/stream?preview=1&phone_mode=${phoneMode}&attempt=${attempt}`;
     }
-  }, []);
-
-  const loadConfig = useCallback(async () => {
-    if (!isAdmin) {
-      setLoading(false);
-      return;
-    }
-    setError(null);
-    try {
-      const [cfg, ph] = await Promise.all([
-        apiRequest<CameraConfig>("/api/camera"),
-        apiRequest<PhoneStatus>("/api/phone/status").catch(() => null),
-      ]);
-      setConfig(cfg);
-      if (ph) {
-        setPhoneStatus(ph);
-      }
-      setSourceType(cfg.source_type);
-      setCalibration({
-        line_x1: cfg.line_x1,
-        line_y1: cfg.line_y1,
-        line_x2: cfg.line_x2,
-        line_y2: cfg.line_y2,
-        inside_ref_x: cfg.inside_ref_x,
-        inside_ref_y: cfg.inside_ref_y,
-      });
-      const safeMargin = Number(Math.min(0.05, Math.max(0.005, cfg.hysteresis_margin)).toFixed(3));
-      setMargin(safeMargin);
-      setCameraIndex(cfg.camera_index ?? 0);
-      setWebcamCalibration({
-        line_x1: cfg.webcam_line_x1,
-        line_y1: cfg.webcam_line_y1,
-        line_x2: cfg.webcam_line_x2,
-        line_y2: cfg.webcam_line_y2,
-        inside_ref_x: cfg.webcam_inside_ref_x,
-        inside_ref_y: cfg.webcam_inside_ref_y,
-      });
-      setWebcamMargin(
-        Number(Math.min(0.05, Math.max(0.005, cfg.webcam_hysteresis_margin ?? 0.025)).toFixed(3))
-      );
-      setPhoneMode(cfg.phone_mode ?? "BROWSER");
-      setPhoneCalibration({
-        line_x1: cfg.phone_line_x1 ?? 0.1,
-        line_y1: cfg.phone_line_y1 ?? 0.55,
-        line_x2: cfg.phone_line_x2 ?? 0.9,
-        line_y2: cfg.phone_line_y2 ?? 0.55,
-        inside_ref_x: cfg.phone_inside_ref_x ?? 0.5,
-        inside_ref_y: cfg.phone_inside_ref_y ?? 0.85,
-      });
-      setPhoneMargin(
-        Number(Math.min(0.05, Math.max(0.005, cfg.phone_hysteresis_margin ?? 0.025)).toFixed(3))
-      );
-      if (cfg.hysteresis_margin > 0.05) {
-        setNotice("Hysteresis margin was clamped from an overly wide value to 0.050. Click Save to apply.");
-      }
-      setOffline(false);
-      if (cfg.source_type !== "WEBCAM" && cfg.source_type !== "PHONE_CAMERA" && cfg.has_source_configured) {
-        await refreshPreviewFrame();
-      }
-    } catch (err) {
-      if (err instanceof ApiError && err.isOffline) {
-        setOffline(true);
-      } else {
-        setError(err instanceof Error ? err.message : "Failed to load camera configuration.");
-      }
-    } finally {
-      setLoading(false);
-    }
-  }, [isAdmin, refreshPreviewFrame]);
-
-  useEffect(() => {
-    void loadConfig();
-    return () => {
-      if (previewUrlRef.current) {
-        URL.revokeObjectURL(previewUrlRef.current);
-        previewUrlRef.current = null;
-      }
-    };
-  }, [loadConfig]);
-
-  useEffect(() => {
-    if (!isAdmin || sourceType !== "PHONE_CAMERA") return;
-    const refreshPhoneStatus = () => {
-      apiRequest<PhoneStatus>("/api/phone/status")
-        .then((next) => setPhoneStatus(next))
-        .catch(() => {});
-    };
-    refreshPhoneStatus();
-    const timer = window.setInterval(refreshPhoneStatus, 2500);
-    return () => window.clearInterval(timer);
-  }, [isAdmin, sourceType]);
-
-  if (!isAdmin) {
-    return <PermissionDeniedState message="Only admins can configure the gate camera or clear event logs." />;
   }
-  if (loading) return <LoadingState label="Loading camera setup..." />;
-  if (offline) return <OfflineState onRetry={() => void loadConfig()} />;
+  const failed = preview === null || (!!preview && failedUrl === preview);
+  const { separation, length } = normal(line);
+  const invalid = length < .01 || separation <= line.hysteresis_margin;
+  const halfRise = Math.abs(line.line_y2 - line.line_y1) / 2;
+  const needVideo = recorded && !config.masked_video_uri;
+  const needUrl = (rtsp || (phone && !browser)) && !url.trim() && !savedUrl;
 
-  const activeCalibration =
-    sourceType === "WEBCAM"
-      ? webcamCalibration
-      : sourceType === "PHONE_CAMERA"
-      ? phoneCalibration
-      : calibration;
-  const activeMargin =
-    sourceType === "WEBCAM" ? webcamMargin : sourceType === "PHONE_CAMERA" ? phoneMargin : margin;
+  function switchTo(next: Source) {
+    if (next === source) return;
+    choose(next);
+    setLine(getLine(config, next));
+    setMode(config.phone_mode);
+    setIndex(config.camera_index);
+    setRecording(config.recording_start?.slice(0, 19) ?? "");
+    setUrl("");
+    setError("");
+    setNotice("");
+    retry((n) => n + 1);
+  }
 
-  const setActiveCalibration = (next: CalibrationValues) => {
-    if (sourceType === "WEBCAM") {
-      setWebcamCalibration(next);
-    } else if (sourceType === "PHONE_CAMERA") {
-      setPhoneCalibration(next);
-    } else {
-      setCalibration(next);
-    }
-  };
+  function apply(next: CameraSettings) {
+    setConfig(next);
+    setUrl("");
+    setRecording(next.recording_start?.slice(0, 19) ?? "");
+    setLine(getLine(next, next.source_type));
+    retry((n) => n + 1);
+    refresh();
+  }
 
-  const setActiveMargin = (next: number) => {
-    if (sourceType === "WEBCAM") {
-      setWebcamMargin(next);
-    } else if (sourceType === "PHONE_CAMERA") {
-      setPhoneMargin(next);
-    } else {
-      setMargin(next);
-    }
-  };
+  async function run(action: string, work: () => Promise<void>) {
+    setBusy(action);
+    setNotice("");
+    setError("");
+    try { await work(); } catch (e) { setError(message(e)); } finally { setBusy(""); }
+  }
 
-  const token = getStoredToken() || "";
-  const webcamPreviewStreamUrl =
-    sourceType === "WEBCAM" && !webcamPreviewError
-      ? `/api/live/stream?preview=1&camera_index=${cameraIndex}&attempt=${webcamPreviewAttempt}&token=${encodeURIComponent(
-          token
-        )}`
-      : null;
-  const hasPhoneStreamSource = Boolean(phoneStreamUrl.trim() || config?.masked_phone_stream_url);
-  const phonePreviewStreamUrl =
-    sourceType === "PHONE_CAMERA" && !phonePreviewError
-      ? phoneMode === "BROWSER"
-        ? phoneStatus?.connected
-          ? `/api/phone/stream?preview=1&phone_mode=BROWSER&attempt=${phonePreviewAttempt}&token=${encodeURIComponent(
-              token
-            )}`
-          : null
-        : hasPhoneStreamSource
-        ? `/api/phone/stream?preview=1&phone_mode=STREAM_URL${
-            phoneStreamUrl.trim() ? `&stream_url=${encodeURIComponent(phoneStreamUrl.trim())}` : ""
-          }&attempt=${phonePreviewAttempt}&token=${encodeURIComponent(token)}`
-        : null
-      : null;
-
-  const handlePhonePreviewError = async () => {
-    if (sourceType !== "PHONE_CAMERA" || phoneMode !== "STREAM_URL") return;
-    setPhonePreviewError("Unable to open phone IP stream preview.");
-    const controller = new AbortController();
-    try {
-      const qs = phoneStreamUrl.trim() ? `&stream_url=${encodeURIComponent(phoneStreamUrl.trim())}` : "";
-      const res = await fetch(`/api/phone/stream?preview=1&phone_mode=STREAM_URL${qs}`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-        cache: "no-store",
-        signal: controller.signal,
-      });
-      if (res.ok) {
-        controller.abort();
-        setPhonePreviewError(null);
-        return;
+  function loadVideo(file?: File) {
+    return run(file ? "Uploading video…" : "Loading demo…", async () => {
+      if (!file) {
+        apply(await selectDemo());
+        setNotice("SISTec demo loaded with its calibrated line. Open the monitor to start detection.");
+      } else {
+        const data = new FormData();
+        data.set("file", file);
+        if (recording) data.set("recording_start", recording);
+        apply(await apiRequest<CameraSettings>("/api/camera/upload-video", { method: "POST", body: data }));
+        setNotice(`${file.name} uploaded. Check the line against this frame before starting.`);
       }
-      const errBody = (await res.json().catch(() => null)) as { detail?: string } | null;
-      if (errBody?.detail) {
-        setPhonePreviewError(errBody.detail);
-      }
-    } catch {
-      // keep fallback error message
-    }
-  };
-
-  const handleCopyPhoneUrl = async (url: string) => {
-    try {
-      await navigator.clipboard.writeText(url);
-      setCopiedUrl(url);
-      window.setTimeout(() => setCopiedUrl((cur) => (cur === url ? null : cur)), 2000);
-    } catch {
-      setNotice(`Copy link manually: ${url}`);
-    }
-  };
-
-  const handleRotatePhoneKey = async () => {
-    setError(null);
-    try {
-      const next = await apiRequest<PhoneStatus>("/api/phone/rotate-key", { method: "POST" });
-      setPhoneStatus(next);
-      setNotice("Generated a new phone pairing key. Re-open the updated link on your phone.");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to rotate phone pairing key.");
-    }
-  };
-
-  const handleTestPhoneUrl = async () => {
-    setError(null);
-    setPhoneTest(null);
-    try {
-      const res = await apiRequest<RtspTestResponse>("/api/phone/test-url", {
-        method: "POST",
-        body: JSON.stringify({ stream_url: phoneStreamUrl.trim() || null }),
-      });
-      setPhoneTest(res);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Phone stream test failed.");
-    }
-  };
-
-  const handleWebcamPreviewError = async () => {
-    if (sourceType !== "WEBCAM") return;
-    setWebcamPreviewError("Unable to open laptop camera preview.");
-    const controller = new AbortController();
-    try {
-      const res = await fetch(
-        `/api/live/stream?preview=1&camera_index=${cameraIndex}`,
-        {
-          headers: token ? { Authorization: `Bearer ${token}` } : {},
-          cache: "no-store",
-          signal: controller.signal,
-        }
-      );
-      if (res.ok) {
-        controller.abort();
-        setWebcamPreviewError(null);
-        return;
-      }
-      const errBody = (await res.json().catch(() => null)) as { detail?: string } | null;
-      if (errBody?.detail) {
-        setWebcamPreviewError(errBody.detail);
-      }
-    } catch {
-      // keep fallback error message
-    }
-  };
-
-  const handleFlipInsideSide = () => {
-    const midX = (activeCalibration.line_x1 + activeCalibration.line_x2) / 2;
-    const midY = (activeCalibration.line_y1 + activeCalibration.line_y2) / 2;
-    const nx = Math.max(0.05, Math.min(0.95, 2 * midX - activeCalibration.inside_ref_x));
-    const ny = Math.max(0.05, Math.min(0.95, 2 * midY - activeCalibration.inside_ref_y));
-    setActiveCalibration({
-      ...activeCalibration,
-      inside_ref_x: Number(nx.toFixed(3)),
-      inside_ref_y: Number(ny.toFixed(3)),
     });
-  };
+  }
 
-  const handleUploadVideo = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setUploading(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const formData = new FormData();
-      formData.append("file", file);
-      const updated = await apiRequest<CameraConfig>("/api/camera/upload-video", {
-        method: "POST",
-        body: formData,
+  function save(open: boolean) {
+    return run("Saving…", async () => {
+      const values = Object.fromEntries(Object.entries(line).map(([k, v]) => [prefix(source) + k, v]));
+      apply(await selectCamera({
+        ...values, source_type: source,
+        ...(recorded ? { recording_start: recording || null } : {}),
+        ...(phone ? { phone_mode: phoneMode, phone_stream_url: !browser && url.trim() || undefined } : {}),
+        ...(webcam ? { camera_index: cameraIndex } : {}),
+        ...(rtsp ? { source_uri: url.trim() || undefined } : {}),
+      }));
+      if (open) navigate(sessionLink);
+      else setNotice("Camera and virtual line saved.");
+    });
+  }
+
+  function test() {
+    return run("Testing connection…", async () => {
+      const result = await apiRequest<RtspTestResponse>(phone ? "/api/phone/test-url" : "/api/camera/test-rtsp", {
+        method: "POST", body: JSON.stringify({ [phone ? "stream_url" : "rtsp_url"]: url.trim() || null }),
       });
-      setConfig(updated);
-      setSourceType("RECORDED_VIDEO");
-      setNotice(`Uploaded '${file.name}'.`);
-      await refreshPreviewFrame();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Video upload failed.");
-    } finally {
-      setUploading(false);
-      e.target.value = "";
-    }
-  };
-
-  const handleTestRtsp = async () => {
-    setError(null);
-    setRtspTest(null);
-    try {
-      const res = await apiRequest<RtspTestResponse>("/api/camera/test-rtsp", {
-        method: "POST",
-        body: JSON.stringify({ rtsp_url: rtspUrl.trim() || null }),
-      });
-      setRtspTest(res);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "RTSP test failed.");
-    }
-  };
-
-  const handleSave = async () => {
-    setSaving(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const bodyPayload =
-        sourceType === "WEBCAM"
-          ? {
-              source_type: "WEBCAM",
-              camera_index: cameraIndex,
-              webcam_line_x1: webcamCalibration.line_x1,
-              webcam_line_y1: webcamCalibration.line_y1,
-              webcam_line_x2: webcamCalibration.line_x2,
-              webcam_line_y2: webcamCalibration.line_y2,
-              webcam_inside_ref_x: webcamCalibration.inside_ref_x,
-              webcam_inside_ref_y: webcamCalibration.inside_ref_y,
-              webcam_hysteresis_margin: webcamMargin,
-            }
-          : sourceType === "PHONE_CAMERA"
-          ? {
-              source_type: "PHONE_CAMERA",
-              phone_mode: phoneMode,
-              phone_stream_url:
-                phoneMode === "STREAM_URL" && phoneStreamUrl.trim() ? phoneStreamUrl.trim() : undefined,
-              phone_line_x1: phoneCalibration.line_x1,
-              phone_line_y1: phoneCalibration.line_y1,
-              phone_line_x2: phoneCalibration.line_x2,
-              phone_line_y2: phoneCalibration.line_y2,
-              phone_inside_ref_x: phoneCalibration.inside_ref_x,
-              phone_inside_ref_y: phoneCalibration.inside_ref_y,
-              phone_hysteresis_margin: phoneMargin,
-            }
-          : {
-              source_type: sourceType,
-              source_uri: sourceType === "RTSP" && rtspUrl.trim() ? rtspUrl.trim() : undefined,
-              ...calibration,
-              hysteresis_margin: margin,
-            };
-      const updated = await apiRequest<CameraConfig>("/api/camera", {
-        method: "PUT",
-        body: JSON.stringify(bodyPayload),
-      });
-      setConfig(updated);
-      setRtspUrl("");
-      setPhoneStreamUrl("");
-      setNotice("Camera setup and gate line saved.");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save camera setup.");
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const handleConfirmClearLogs = async () => {
-    setClearingLogs(true);
-    setError(null);
-    setNotice(null);
-    try {
-      const res = await apiRequest<{ deleted: number }>("/api/events", { method: "DELETE" });
-      setConfirmClearOpen(false);
-      setNotice(`Cleared ${res.deleted} event log(s).`);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to clear logs.");
-    } finally {
-      setClearingLogs(false);
-    }
-  };
+      if (!result.reachable) throw new Error(result.message);
+      setNotice(result.message);
+    });
+  }
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h2 className="text-xl font-bold text-slate-900">Camera Setup</h2>
-          <p className="text-sm text-slate-500">
-            Configure the gate video or RTSP source, drag the virtual gate line, and mark the inside campus side
-          </p>
-        </div>
-
-        <button
-          type="button"
-          onClick={() => setConfirmClearOpen(true)}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100 text-xs font-semibold"
-        >
-          <Trash2 className="w-3.5 h-3.5" />
-          Clear all logs
-        </button>
-      </div>
-
-      {error && <ErrorState message={error} onRetry={() => setError(null)} />}
-      {notice && (
-        <div className="p-3 rounded-xl bg-teal-50 border border-teal-200 text-xs text-teal-900 font-medium">
-          {notice}
-        </div>
-      )}
-
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Source Settings */}
-        <div className="p-5 rounded-xl bg-white border border-slate-200 space-y-4">
-          <h3 className="text-sm font-bold text-slate-900">Video / RTSP Source</h3>
-
-          {config?.masked_source_uri && (
-            <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-xs">
-              <span className="text-slate-500">Current source:</span>{" "}
-              <span className="font-mono font-semibold text-slate-800 break-all">
-                {config.masked_source_uri}
-              </span>
-            </div>
-          )}
-
-          <div>
-            <label htmlFor="source-type" className="block text-xs font-semibold text-slate-700 mb-1">
-              Source Type
-            </label>
-            <select
-              id="source-type"
-              value={sourceType}
-              onChange={(e) => {
-                const nextType = e.target.value as "RECORDED_VIDEO" | "RTSP" | "WEBCAM" | "PHONE_CAMERA";
-                setSourceType(nextType);
-                setWebcamPreviewError(null);
-                setPhonePreviewError(null);
-              }}
-              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-            >
-              <option value="RECORDED_VIDEO">Uploaded Video File</option>
-              <option value="RTSP">Live RTSP Stream</option>
-              <option value="WEBCAM">Laptop camera</option>
-              <option value="PHONE_CAMERA">Phone camera</option>
-            </select>
+    <div className="am-root">
+      {statusError && <ErrorState message={statusError} onRetry={refresh} />}
+      {current && <div className="am-warning">Stop {sourceNames[current]} before changing the camera. <Link to="/live">Open Live Monitor</Link></div>}
+      <section className="am-panel">
+        <div className="am-bar">
+          <h2>1. Choose source</h2>
+          <div className="am-switch">
+            {tabs.map((id) => {
+              const Icon = icons[id];
+              return <button key={id} disabled={!!busy} aria-pressed={source === id} onClick={() => switchTo(id)}>
+                <Icon size={16} />{sourceNames[id]}
+              </button>;
+            })}
           </div>
-
-          {sourceType === "PHONE_CAMERA" ? (
-            <div className="space-y-3">
-              <div>
-                <label htmlFor="phone-mode" className="block text-xs font-semibold text-slate-700 mb-1">
-                  Phone Connection Mode
-                </label>
-                <select
-                  id="phone-mode"
-                  value={phoneMode}
-                  onChange={(e) => {
-                    setPhoneMode(e.target.value as "BROWSER" | "STREAM_URL");
-                    setPhonePreviewError(null);
-                    setPhonePreviewAttempt((n) => n + 1);
-                  }}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-                >
-                  <option value="BROWSER">Phone Browser (No App Install)</option>
-                  <option value="STREAM_URL">Phone IP Camera / DroidCam URL</option>
-                </select>
-              </div>
-
-              {phoneMode === "BROWSER" ? (
-                <div className="space-y-2.5 p-3 rounded-lg bg-slate-50 border border-slate-200 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800">
-                      <Smartphone className="w-3.5 h-3.5 text-teal-600" />
-                      Phone Status:
-                    </span>
-                    <span
-                      className={`px-2 py-0.5 rounded-full font-semibold ${
-                        phoneStatus?.connected
-                          ? "bg-emerald-100 text-emerald-800"
-                          : "bg-amber-100 text-amber-800"
-                      }`}
-                    >
-                      {phoneStatus?.connected ? "Connected" : "Waiting for phone"}
-                    </span>
-                  </div>
-
-                  {phoneStatus?.lan_urls && phoneStatus.lan_urls.length > 0 ? (
-                    <div className="space-y-1.5">
-                      <p className="text-slate-600 font-medium">
-                        1. Open this HTTPS link on your phone (same Wi-Fi/Hotspot):
-                      </p>
-                      {phoneStatus.lan_urls.map((url) => (
-                        <div key={url} className="flex items-center gap-1.5">
-                          <input
-                            type="text"
-                            readOnly
-                            value={url}
-                            className="flex-1 px-2 py-1.5 rounded border border-slate-300 bg-white font-mono text-[11px] text-slate-800"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => void handleCopyPhoneUrl(url)}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-slate-300 bg-white hover:bg-slate-100 font-semibold text-slate-700"
-                          >
-                            {copiedUrl === url ? (
-                              <Check className="w-3.5 h-3.5 text-emerald-600" />
-                            ) : (
-                              <Copy className="w-3.5 h-3.5" />
-                            )}
-                            {copiedUrl === url ? "Copied" : "Copy"}
-                          </button>
-                        </div>
-                      ))}
-                      <p className="text-[11px] text-slate-500 leading-relaxed">
-                        First time on phone: tap <strong>Advanced → Proceed</strong> on the local HTTPS security warning, then allow camera permission and tap <strong>Start Camera</strong>.
-                      </p>
-                    </div>
-                  ) : (
-                    <p className="text-[11px] text-amber-800">
-                      Local HTTPS listener is starting or Wi-Fi IP was not detected. Over USB with{" "}
-                      <span className="font-mono">adb reverse tcp:8000 tcp:8000</span>, use the USB link below.
-                    </p>
-                  )}
-
-                  {phoneStatus?.usb_url && (
-                    <div className="pt-1 border-t border-slate-200 space-y-1">
-                      <p className="text-[11px] text-slate-500">USB fallback (no HTTPS prompt):</p>
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          type="text"
-                          readOnly
-                          value={phoneStatus.usb_url}
-                          className="flex-1 px-2 py-1 rounded border border-slate-300 bg-white font-mono text-[11px] text-slate-700"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => void handleCopyPhoneUrl(phoneStatus.usb_url)}
-                          className="px-2 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 text-[11px] font-semibold"
-                        >
-                          {copiedUrl === phoneStatus.usb_url ? "Copied" : "Copy"}
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="pt-1 flex items-center justify-between gap-2">
-                    <span className="text-[11px] text-slate-500">
-                      Separate phone gate line saved independently.
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => void handleRotatePhoneKey()}
-                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-teal-700 hover:underline shrink-0"
-                    >
-                      <RefreshCw className="w-3 h-3" />
-                      Rotate Key
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <div className="space-y-2.5">
-                  <div>
-                    <label htmlFor="phone-stream-url" className="block text-xs font-semibold text-slate-700 mb-1">
-                      Phone IP Camera / DroidCam URL (credentials masked)
-                    </label>
-                    <input
-                      id="phone-stream-url"
-                      type="text"
-                      value={phoneStreamUrl}
-                      onChange={(e) => setPhoneStreamUrl(e.target.value)}
-                      placeholder={config?.masked_phone_stream_url || "http://192.168.1.25:8080/video"}
-                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono"
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void handleTestPhoneUrl()}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border border-slate-300 hover:bg-slate-100"
-                  >
-                    <Wifi className="w-3.5 h-3.5 text-teal-600" />
-                    Test Phone Stream
-                  </button>
-                  {phoneTest && (
-                    <div
-                      className={`p-2.5 rounded-lg text-xs border ${
-                        phoneTest.reachable
-                          ? "bg-emerald-50 border-emerald-200 text-emerald-800"
-                          : "bg-rose-50 border-rose-200 text-rose-800"
-                      }`}
-                    >
-                      <span className="font-mono">{phoneTest.masked_url}:</span> {phoneTest.message}
-                    </div>
-                  )}
-                  {phonePreviewError && (
-                    <ErrorState
-                      message={phonePreviewError}
-                      onRetry={() => {
-                        setPhonePreviewError(null);
-                        setPhonePreviewAttempt((n) => n + 1);
-                      }}
-                    />
-                  )}
-                </div>
-              )}
-            </div>
-          ) : sourceType === "WEBCAM" ? (
-            <div className="space-y-3">
-              <div>
-                <label htmlFor="camera-index" className="block text-xs font-semibold text-slate-700 mb-1">
-                  Camera Number
-                </label>
-                <select
-                  id="camera-index"
-                  value={cameraIndex}
-                  onChange={(e) => {
-                    setCameraIndex(Number(e.target.value));
-                    setWebcamPreviewError(null);
-                    setWebcamPreviewAttempt((n) => n + 1);
-                  }}
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
-                >
-                  <option value={0}>Camera 0 (Built-in / Default)</option>
-                  <option value={1}>Camera 1</option>
-                  <option value={2}>Camera 2</option>
-                  <option value={3}>Camera 3</option>
-                </select>
-              </div>
-              <div className="flex items-start gap-2 p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-600">
-                <Laptop className="w-4 h-4 text-teal-600 shrink-0 mt-0.5" />
-                <span>
-                  Uses a separate normalized gate line so your saved video setup stays untouched.
-                </span>
-              </div>
-              {webcamPreviewError && (
-                <ErrorState
-                  message={webcamPreviewError}
-                  onRetry={() => {
-                    setWebcamPreviewError(null);
-                    setWebcamPreviewAttempt((n) => n + 1);
-                  }}
-                />
-              )}
-            </div>
-          ) : sourceType === "RECORDED_VIDEO" ? (
-            <label className="flex items-center justify-center gap-2 w-full px-3 py-3 rounded-lg border border-dashed border-slate-300 hover:border-teal-500 text-xs font-semibold cursor-pointer bg-slate-50">
-              <Upload className="w-4 h-4 text-teal-600" />
-              <span>{uploading ? "Uploading..." : "Upload Video (.mp4, .avi, .mov)"}</span>
-              <input
-                type="file"
-                accept=".mp4,.avi,.mov,.mkv,video/*"
-                className="hidden"
-                onChange={handleUploadVideo}
-                disabled={uploading}
-              />
-            </label>
-          ) : (
-            <div className="space-y-2.5">
-              <div>
-                <label htmlFor="rtsp-input" className="block text-xs font-semibold text-slate-700 mb-1">
-                  RTSP URL (credentials masked in UI/logs)
-                </label>
-                <input
-                  id="rtsp-input"
-                  type="text"
-                  value={rtspUrl}
-                  onChange={(e) => setRtspUrl(e.target.value)}
-                  placeholder="rtsp://user:pass@192.168.1.50:554/stream1"
-                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-mono"
-                />
-              </div>
-              <button
-                type="button"
-                onClick={() => void handleTestRtsp()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border border-slate-300 hover:bg-slate-100"
-              >
-                <Wifi className="w-3.5 h-3.5 text-teal-600" />
-                Test RTSP Connection
-              </button>
-              {rtspTest && (
-                <div
-                  className={`p-2.5 rounded-lg text-xs border ${
-                    rtspTest.reachable
-                      ? "bg-emerald-50 border-emerald-200 text-emerald-800"
-                      : "bg-rose-50 border-rose-200 text-rose-800"
-                  }`}
-                >
-                  <span className="font-mono">{rtspTest.masked_url}:</span> {rtspTest.message}
-                </div>
-              )}
-            </div>
-          )}
-
-          <div>
-            <div className="flex items-center justify-between mb-1">
-              <label htmlFor="hysteresis-range" className="text-xs font-semibold text-slate-700">
-                Line Margin (anti-jitter): <span className="font-mono">{activeMargin.toFixed(3)}</span>
+        </div>
+        <div className="am-body am-stack">
+          {recorded && <>
+            <div className="am-wrap">
+              {config.demo_available && <button className="am-btn am-key" disabled={locked} onClick={() => void loadVideo()}><Film size={16} />Load SISTec demo</button>}
+              <label className="am-btn am-upload" aria-disabled={locked}>
+                <Upload size={16} />Upload video
+                <input type="file" accept=".mp4,.avi,.mov,.mkv" disabled={locked} onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) void loadVideo(file);
+                  e.target.value = "";
+                }} />
               </label>
-              {activeMargin !== 0.025 && (
-                <button
-                  type="button"
-                  onClick={() => setActiveMargin(0.025)}
-                  className="text-[11px] font-semibold text-teal-700 hover:underline"
-                >
-                  Reset (0.025)
-                </button>
-              )}
+              {config.masked_video_uri && <strong>{config.masked_video_uri}</strong>}
+              {!selected && config.masked_video_uri &&
+                <button className="am-btn" disabled={locked} onClick={() => void save(false)}>Use saved video</button>}
             </div>
-            <input
-              id="hysteresis-range"
-              type="range"
-              min={0.005}
-              max={0.05}
-              step={0.005}
-              value={activeMargin}
-              onChange={(e) => setActiveMargin(Number(e.target.value))}
-              className="w-full accent-teal-600"
-            />
-            <p className="text-[11px] text-slate-500 mt-1">
-              Recommended: <span className="font-mono">0.025</span>. Buses must cross past the shaded band around the line.
-            </p>
+            <div className="am-wrap">
+              <label>Recording start ({settings?.timezone ?? "local time"})
+                <input type="datetime-local" step="1" value={recording} disabled={locked} onChange={(e) => setRecording(e.target.value)} />
+              </label>
+              <p>Leave blank to use playback start. Each crossing uses the video time offset. Demo logs stay separate from live records.</p>
+            </div>
+          </>}
+          {phone && <div className="am-wrap">
+            <div className="am-switch">
+              <button disabled={locked} aria-pressed={browser} onClick={() => setMode("BROWSER")}>Phone browser</button>
+              <button disabled={locked} aria-pressed={!browser} onClick={() => setMode("STREAM_URL")}>IP camera app</button>
+            </div>
+            <strong>{cameras?.phone.connected && browser && cameras.phone.phone_mode === "BROWSER" ? "Frames arriving" : "Connect and preview before starting"}</strong>
+          </div>}
+          {browser && cameras && <PhonePairing phone={cameras.phone} refresh={refresh} />}
+          {(rtsp || (phone && !browser)) && <>
+            <div className="am-wrap">
+              <label>{phone ? "Phone IP camera URL" : "RTSP URL"}
+                <input type="url" autoComplete="off" value={url} disabled={locked}
+                  placeholder={savedUrl || (phone ? "http://192.168.1.2:8080/video" : "rtsp://camera/stream")}
+                  onChange={(e) => { setUrl(e.target.value); setNotice(""); }} />
+              </label>
+              <button className="am-btn" disabled={locked || needUrl} onClick={() => void test()}>Test connection</button>
+              <button className="am-btn" disabled={locked || needUrl || invalid} onClick={() => void save(false)}>Save and preview</button>
+            </div>
+            <p>Use only a trusted camera on your network. The preview uses the saved address.</p>
+          </>}
+          {webcam && <label>Laptop camera
+            <select value={cameraIndex} disabled={locked} onChange={(e) => setIndex(Number(e.target.value))}>
+              {[0, 1, 2, 3].map((id) => <option value={id} key={id}>Camera {id}</option>)}
+            </select>
+          </label>}
+          {busy && <p role="status">{busy}</p>}
+          {notice && <div className="am-notice" role="status">{notice}</div>}
+          {error && <ErrorState message={error} />}
+        </div>
+      </section>
+      {!current && <section className="am-panel">
+        <div className="am-bar">
+          <h2>2. Position the virtual line</h2>
+          <div className="am-wrap">
+            <button className="am-btn" disabled={locked} onClick={() => setLine(flipLine(line))}><ArrowLeftRight size={16} />Flip direction</button>
+            <button className="am-btn" disabled={locked} onClick={() => retry((n) => n + 1)}><RefreshCw size={15} />Refresh preview</button>
           </div>
         </div>
-
-        {/* Gate Line Drag Calibrator */}
-        <div className="lg:col-span-2 p-5 rounded-xl bg-white border border-slate-200 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-sm font-bold text-slate-900">Gate Line &amp; Inside Campus Side</h3>
-              <p className="text-xs text-slate-500">
-                Drag the two teal line handles or the green INSIDE CAMPUS badge, then click Save.
-              </p>
+        <div className="am-stage">
+          {preview && !failed ? (
+            <VirtualLineCanvas key={preview} imageUrl={preview} calibration={line}
+              onChange={!locked ? setLine : undefined} onImageError={() => setFailed(preview)} />
+          ) : (
+            <div className="am-empty">
+              {failed ? "Preview unavailable. Check the source and refresh."
+                : browser ? "Waiting for phone video. Start the camera on your phone."
+                : needVideo ? (config.demo_available ? "Load the included demo or upload a video." : "Upload a video to preview the crossing line.")
+                : !selected && recorded ? "Choose Use saved video to load the preview."
+                : (needUrl || url || (rtsp && !selected)) ? "Save the camera URL to load the preview."
+                : "Waiting for a preview frame…"}
             </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handleFlipInsideSide}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold border border-slate-300 hover:bg-slate-100"
-              >
-                <ArrowLeftRight className="w-3.5 h-3.5" />
-                Flip Inside Campus
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleSave()}
-                disabled={saving}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-semibold bg-teal-600 hover:bg-teal-700 text-white disabled:opacity-60"
-              >
-                <Save className="w-3.5 h-3.5" />
-                {saving ? "Saving..." : "Save"}
-              </button>
-            </div>
-          </div>
-
-          <VirtualLineCanvas
-            imageUrl={
-              sourceType === "WEBCAM"
-                ? webcamPreviewStreamUrl
-                : sourceType === "PHONE_CAMERA"
-                ? phonePreviewStreamUrl
-                : previewUrl
-            }
-            calibration={activeCalibration}
-            editable={true}
-            hysteresisMargin={activeMargin}
-            onChange={setActiveCalibration}
-            onImageError={
-              sourceType === "WEBCAM"
-                ? () => void handleWebcamPreviewError()
-                : sourceType === "PHONE_CAMERA" && phoneMode === "STREAM_URL"
-                ? () => void handlePhonePreviewError()
-                : undefined
-            }
-            emptyLabel={
-              sourceType === "WEBCAM"
-                ? "Connect or allow access to your laptop camera to see the live preview here, then drag the line and click Save."
-                : sourceType === "PHONE_CAMERA"
-                ? phoneMode === "BROWSER"
-                  ? "Open the HTTPS link on your phone and tap Start Camera to see the live phone preview here, then drag the line and click Save."
-                  : "Enter your phone IP camera stream URL (e.g. http://<phone-ip>:8080/video) and Save to preview and calibrate."
-                : "Upload a video file to preview the gate frame here, or drag the line using normalized coordinates."
-            }
-          />
+          )}
         </div>
-      </div>
-
-      {/* Confirmation Dialog for Clear All Logs */}
-      {confirmClearOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
-          <div className="bg-white border border-slate-200 rounded-2xl shadow-xl max-w-md w-full p-6 space-y-4">
-            <h3 className="text-base font-bold text-slate-900">Clear all event logs?</h3>
-            <p className="text-sm text-slate-600">
-              This will permanently delete all recorded bus entry and exit rows from the database.
-            </p>
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setConfirmClearOpen(false)}
-                disabled={clearingLogs}
-                className="px-4 py-2 rounded-lg text-sm font-medium border border-slate-300 hover:bg-slate-100"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleConfirmClearLogs()}
-                disabled={clearingLogs}
-                className="px-4 py-2 rounded-lg text-sm font-semibold bg-rose-600 hover:bg-rose-700 text-white disabled:opacity-60"
-              >
-                {clearingLogs ? "Clearing..." : "Delete All Logs"}
-              </button>
-            </div>
+        <div className="am-body am-stack">
+          <p>Drag the blue endpoints across the road and the green point inside campus. Buses crossing toward the green side count as entries. Crossings in the opposite direction count as exits. Use arrow keys for fine adjustment.</p>
+          <div className="am-wrap">
+            <label>Line height · {Math.round((line.line_y1 + line.line_y2) * 50)}%
+              <input type="range" min={.02 + halfRise} max={.98 - halfRise} step=".001"
+                value={(line.line_y1 + line.line_y2) / 2} disabled={locked}
+                onChange={(e) => setLine(moveLine(line, e.target.valueAsNumber))} />
+            </label>
+            <label>Crossing margin · {(line.hysteresis_margin * 100).toFixed(1)}%
+              <input type="range" min=".002" max=".1" step=".001" value={line.hysteresis_margin} disabled={locked}
+                onChange={(e) => setLine({ ...line, hysteresis_margin: e.target.valueAsNumber })} />
+            </label>
+            <button className="am-btn" disabled={locked} onClick={() => setLine(getLine(config, source))}>Revert line</button>
+          </div>
+          {invalid && <p role="alert">Separate the blue endpoints and move the green point outside the shaded band.</p>}
+          <div className="am-wrap">
+            <button className="am-btn" disabled={locked || needVideo || needUrl || invalid} onClick={() => void save(false)}><Save size={16} />Save setup</button>
+            <button className="am-btn am-key" disabled={locked || needVideo || needUrl || invalid} onClick={() => void save(true)}><Video size={16} />Save and open monitor</button>
           </div>
         </div>
-      )}
+      </section>}
     </div>
   );
-};
+}
+
+export function CameraSetupPage() {
+  const { user } = useAuth();
+  const admin = user?.role === "admin";
+  const [initial, setInitial] = useState<CameraSettings>();
+  const [error, setError] = useState("");
+  const [refresh, retry] = useState(0);
+  useEffect(() => {
+    if (!admin) return;
+    const controller = new AbortController();
+    setError("");
+    apiRequest<CameraSettings>("/api/camera", { signal: controller.signal })
+      .then(setInitial)
+      .catch((e) => { if (!controller.signal.aborted) setError(message(e)); });
+    return () => controller.abort();
+  }, [admin, refresh]);
+
+  if (!admin) return <PermissionDeniedState />;
+  if (error) return <ErrorState message={error} onRetry={() => retry((n) => n + 1)} />;
+  return initial ? <CameraForm initial={initial} /> : <LoadingState label="Loading camera setup…" />;
+}

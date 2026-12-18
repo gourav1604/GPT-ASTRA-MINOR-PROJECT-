@@ -10,6 +10,11 @@ import numpy as np
 from app.config import settings
 
 
+# Shared with the detector. Scores below the configured high threshold can
+# maintain an existing track during occlusion, but cannot start a new one.
+TRACK_LOW_THRESHOLD = 0.10
+
+
 @dataclass
 class DetectionBox:
     x1: float
@@ -60,7 +65,7 @@ class BusTracker:
     def __init__(
         self,
         track_high_thresh: float = 0.35,
-        track_low_thresh: float = 0.10,
+        track_low_thresh: float = TRACK_LOW_THRESHOLD,
         new_track_thresh: float = 0.35,
         track_buffer: int = 30,
         match_thresh: float = 0.80,

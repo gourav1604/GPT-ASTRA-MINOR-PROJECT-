@@ -5,33 +5,33 @@ Usage:
 """
 from __future__ import annotations
 
-import os
-import shutil
+from hashlib import sha256
 import sys
 from pathlib import Path
+from urllib.request import urlopen
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 MODELS_DIR = ROOT_DIR / "backend" / "models"
+URL = "https://github.com/ultralytics/assets/releases/download/v8.3.0/yolo11n.pt"
+DIGEST = "0ebbc80d4a7680d14987a577cd21342b65ecfd94632bd9a8da63ae6417644ee1"
 
 
 def download_yolo11n() -> Path:
-    cfg_dir = ROOT_DIR / "backend" / "data" / ".ultralytics"
-    cfg_dir.mkdir(parents=True, exist_ok=True)
-    os.environ.setdefault("YOLO_CONFIG_DIR", str(cfg_dir))
-
-    from ultralytics import YOLO
-
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
     target = MODELS_DIR / "yolo11n.pt"
     if target.exists():
+        if sha256(target.read_bytes()).hexdigest() != DIGEST:
+            raise ValueError("Unexpected YOLO11n checksum. Move the existing weights aside before retrying.")
         print(f"YOLO11 weights already present at: {target}")
         return target
 
-    print("Downloading yolo11n.pt via Ultralytics...")
-    model = YOLO("yolo11n.pt")
-    ckpt_path = Path(model.ckpt_path) if getattr(model, "ckpt_path", None) else Path("yolo11n.pt")
-    if ckpt_path.exists() and ckpt_path.resolve() != target.resolve():
-        shutil.copy2(ckpt_path, target)
+    print("Downloading YOLO11n from Ultralytics...")
+    with urlopen(URL, timeout=90) as response:
+        data = response.read(8 * 1024 * 1024)
+    if sha256(data).hexdigest() != DIGEST:
+        raise ValueError("Incomplete or unexpected YOLO11n weights.")
+    with target.open("xb") as file:
+        file.write(data)
     print(f"Saved YOLO11 weights to: {target}")
     return target
 

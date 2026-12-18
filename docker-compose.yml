@@ -12,7 +12,8 @@ services:
       - ./backend/data:/app/data
       - ./backend/models:/app/models
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
+      - "${PHONE_HTTPS_PORT:-8443}:${PHONE_HTTPS_PORT:-8443}"
     restart: unless-stopped
 
   frontend:
@@ -23,5 +24,5 @@ services:
     depends_on:
       - backend
     ports:
-      - "8080:80"
+      - "127.0.0.1:8080:80"
     restart: unless-stopped

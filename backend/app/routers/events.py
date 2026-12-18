@@ -2,17 +2,23 @@ from __future__ import annotations
 
 import csv
 import io
-from datetime import date, datetime
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Dict, List, Literal, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from sqlalchemy import desc
+from sqlalchemy import desc, func, case, Integer
+from pydantic import BaseModel, Field, ConfigDict
+from openpyxl import Workbook
+from openpyxl.styles import Font, PatternFill
+from openpyxl.utils import get_column_letter
 from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.database import get_db
-from app.models import BusEvent
+from app.models import BusEvent, EventRevision
+from app.services.preferences import current, clock
+from app.services.video_processor import serialized_control
 from app.schemas import (
     BusEventOut,
     DailyScheduleRow,
@@ -23,8 +29,6 @@ from app.schemas import (
 )
 from app.security import get_stream_user, require_admin, require_user_or_admin
 from app.services.time_utils import (
-    ENTRY_WINDOW_LABEL,
-    SCHEDULE_SLOTS,
     classify_arrival_punctuality,
     classify_time_slot,
     format_duration_minutes,
@@ -39,13 +43,37 @@ from app.services.time_utils import (
 router = APIRouter(prefix="/api/events", tags=["Bus Events"])
 
 
-def _build_events_query(db: Session, date_filter: Optional[date]):
-    query = db.query(BusEvent)
-    if date_filter is not None:
-        tz = get_configured_tz()
-        target_label = format_event_date(datetime(date_filter.year, date_filter.month, date_filter.day, 12, 0, tzinfo=tz))
-        query = query.filter(BusEvent.event_date == target_label)
-    return query.order_by(desc(BusEvent.occurred_at), desc(BusEvent.id))
+Source = Literal["demo", "live"]
+Period = Literal["daily", "weekly", "monthly", "custom"]
+Format = Literal["csv", "xlsx"]
+
+
+def _query(db, source, session_id=None, include_ignored=False):
+    q = db.query(BusEvent)
+    if source is not None:
+        q = q.filter(BusEvent.is_demo == (source == "demo"))
+    if session_id:
+        q = q.filter(BusEvent.session_id == session_id)
+    if not include_ignored:
+        q = q.filter(BusEvent.ignored.is_(False))
+    return q
+
+
+def _range(q, start, end):
+    if start and end and start > end:
+        raise HTTPException(422, "End date precedes start date.")
+    if start and start == end:
+        return q.filter(BusEvent.event_date == start.strftime("%d %b %Y"))
+    tz = get_configured_tz()
+    if start:
+        q = q.filter(BusEvent.occurred_at >= datetime.combine(start,time.min,tz).astimezone(timezone.utc))
+    if end:
+        q = q.filter(BusEvent.occurred_at <= datetime.combine(end,time.max,tz).astimezone(timezone.utc))
+    return q
+
+
+def _order(q):
+    return q.order_by(desc(BusEvent.occurred_at), desc(BusEvent.id))
 
 
 def _resolve_snapshot_file(row: BusEvent) -> Optional[Path]:
@@ -69,7 +97,8 @@ def _row_to_event_out(row: BusEvent, local_dt: Optional[datetime] = None) -> Bus
     code, p_label, delta_mins, detail = classify_arrival_punctuality(row.event_type, dt)
     has_snap = _resolve_snapshot_file(row) is not None
     return BusEventOut(
-        id=row.id,
+        id=row.id, source_type=row.source_type, session_id=row.session_id, is_demo=row.is_demo,
+        ignored=row.ignored, note=row.note, corrected_by=row.corrected_by,
         event_type=row.event_type,  # type: ignore[arg-type]
         label="Entered" if row.event_type == "ENTRY" else "Exited",
         date=row.event_date,
@@ -83,84 +112,95 @@ def _row_to_event_out(row: BusEvent, local_dt: Optional[datetime] = None) -> Bus
     )
 
 
-def _filter_event_items(
-    db: Session,
-    date_filter: Optional[date],
-    punctuality: Optional[Literal["ALL", "EARLY", "ON_TIME", "LATE"]],
-    event_type: Optional[Literal["ALL", "ENTRY", "EXIT"]],
-) -> List[BusEventOut]:
-    rows = _build_events_query(db, date_filter).all()
-    items: List[BusEventOut] = []
-    for row in rows:
-        if event_type and event_type != "ALL" and row.event_type != event_type:
-            continue
-        item = _row_to_event_out(row)
-        if punctuality and punctuality != "ALL" and item.punctuality != punctuality:
-            continue
-        items.append(item)
-    return items
+def filtered_events(
+    date_filter: date | None = Query(default=None, alias="date"),
+    from_date: date | None = None,
+    to_date: date | None = None,
+    source: Source | None = None,
+    session_id: str | None = None,
+    include_ignored: bool = False,
+    punctuality: Literal["ALL", "EARLY", "ON_TIME", "LATE"] = "ALL",
+    event_type: Literal["ALL", "ENTRY", "EXIT"] = "ALL",
+    user: UserOut = Depends(require_user_or_admin),
+    db: Session = Depends(get_db),
+):
+    if include_ignored and user.role != "admin":
+        raise HTTPException(403, "Only administrators can view excluded events.")
+    q = _query(db, source, session_id, include_ignored)
+    q = _range(q, date_filter or from_date, date_filter or to_date)
+    if event_type != "ALL":
+        q = q.filter(BusEvent.event_type == event_type)
+    if punctuality != "ALL":
+        # Legacy rows have no seconds. Read local hours/minutes in both formats.
+        t = BusEvent.event_time
+        colon = func.instr(t, ":")
+        hour = func.substr(t, 1, colon - 1).cast(Integer) % 12
+        mins = hour * 60 + func.substr(t, colon + 1, 2).cast(Integer) + case((t.endswith("PM"), 720), else_=0)
+        prefs = current()
+        predicate = {"EARLY": mins < prefs.start, "ON_TIME": mins.between(prefs.start,prefs.end),
+                     "LATE": mins > prefs.end}[punctuality]
+        q = q.filter(BusEvent.event_type == "ENTRY", predicate)
+    return q
 
 
 @router.get("", response_model=list[BusEventOut])
-def list_events(
-    response: Response,
-    date_filter: Optional[date] = Query(default=None, alias="date"),
-    punctuality: Optional[Literal["ALL", "EARLY", "ON_TIME", "LATE"]] = Query(default=None),
-    event_type: Optional[Literal["ALL", "ENTRY", "EXIT"]] = Query(default=None),
-    _user: UserOut = Depends(require_user_or_admin),
-    db: Session = Depends(get_db),
-) -> list[BusEventOut]:
+def list_events(response: Response, limit: int | None = Query(None, ge=1, le=500),
+                offset: int = Query(0, ge=0), query=Depends(filtered_events)):
     response.headers["Cache-Control"] = "no-store"
-    return _filter_event_items(db, date_filter, punctuality, event_type)
+    response.headers["X-Total-Count"] = str(query.count())
+    return [_row_to_event_out(row) for row in _order(query).offset(offset).limit(limit)]
 
 
 @router.get("/summary", response_model=EventSummaryOut)
 def get_events_summary(
     response: Response,
+    source: Source | None = None,
     _user: UserOut = Depends(require_user_or_admin),
     db: Session = Depends(get_db),
-) -> EventSummaryOut:
+):
     response.headers["Cache-Control"] = "no-store"
-    today_label = format_event_date(now_in_configured_tz())
-    rows = db.query(BusEvent).filter(BusEvent.event_date == today_label).all()
-    entries = 0
-    exits = 0
-    early = 0
-    on_time = 0
-    late = 0
-    for row in rows:
-        if row.event_type == "EXIT":
-            exits += 1
-        elif row.event_type == "ENTRY":
-            entries += 1
-            local_dt = parse_event_local_datetime(row.event_date, row.event_time, row.occurred_at)
-            code, _, _, _ = classify_arrival_punctuality("ENTRY", local_dt)
-            if code == "EARLY":
-                early += 1
-            elif code == "ON_TIME":
-                on_time += 1
-            elif code == "LATE":
-                late += 1
-    return EventSummaryOut(
-        date=today_label,
-        entries_today=entries,
-        exits_today=exits,
-        total_today=entries + exits,
-        inside_now=max(0, entries - exits),
-        early_today=early,
-        on_time_today=on_time,
-        late_today=late,
-        schedule_window=ENTRY_WINDOW_LABEL,
-    )
+    now = now_in_configured_tz()
+    q = _query(db,source)
+    today = format_event_date(now)
+    counts = {"ENTRY":0, "EXIT":0, "EARLY":0, "ON_TIME":0, "LATE":0}
+    histogram = {}
+    for row in q.filter(BusEvent.event_date == today):
+        counts[row.event_type] += 1
+        local = parse_event_local_datetime(row.event_date, row.event_time, row.occurred_at)
+        slot = local.hour * 2 + local.minute // 30
+        histogram.setdefault(slot, {"ENTRY":0,"EXIT":0})[row.event_type] += 1
+        if row.event_type == "ENTRY":
+            code = classify_arrival_punctuality("ENTRY", local)[0]
+            counts[code] += 1
+    activity = []
+    if histogram:
+        for idx in range(min(histogram), max(histogram)+1):
+            bucket = histogram.get(idx,{})
+            activity.append(dict(label=clock(idx*30), entries=bucket.get("ENTRY",0), exits=bucket.get("EXIT",0)))
+    # Include yesterday's outstanding balance. No persistent bus identity is assumed.
+    balance = q.with_entities(func.sum(case((BusEvent.event_type == "ENTRY",1),else_=-1))).scalar()
+    return EventSummaryOut(date=today, date_iso=now.date().isoformat(), entries_today=counts["ENTRY"],
+        exits_today=counts["EXIT"], total_today=counts["ENTRY"]+counts["EXIT"], inside_now=max(0,balance or 0),
+        early_today=counts["EARLY"], on_time_today=counts["ON_TIME"], late_today=counts["LATE"],
+        schedule_window=current().label, activity=activity)
 
 
 def _build_schedule_report(
     db: Session,
-    period: Literal["daily", "weekly", "monthly"],
+    period: Period,
     anchor_date: Optional[date],
+    source: Source | None, from_date: date | None, to_date: date | None,
 ) -> Tuple[ScheduleReportOut, List[BusEventOut]]:
-    start_d, end_d, period_label = get_report_date_range(period, anchor_date)
-    all_rows = db.query(BusEvent).order_by(desc(BusEvent.occurred_at), desc(BusEvent.id)).all()
+    if period == "custom":
+        if not from_date or not to_date:
+            raise HTTPException(422, "Select both dates for a custom report.")
+        start_d, end_d = from_date, to_date
+        period_label = f"{start_d:%d %b %Y} – {end_d:%d %b %Y}"
+    else:
+        start_d, end_d, period_label = get_report_date_range(period, anchor_date)
+    prefs = current()
+    slots = [(key, label, kind) for _, _, key, label, kind in prefs.slots]
+    all_rows = _order(_range(_query(db, source), start_d, end_d))
 
     total_entries = 0
     total_exits = 0
@@ -169,7 +209,7 @@ def _build_schedule_report(
     late_count = 0
 
     daily_map: Dict[str, Dict[str, object]] = {}
-    slot_counts: Dict[str, int] = {slot_key: 0 for slot_key, _, _ in SCHEDULE_SLOTS}
+    slot_counts: Dict[str, int] = {slot_key: 0 for slot_key, _, _ in slots}
     detail_items: List[BusEventOut] = []
 
     for row in all_rows:
@@ -230,11 +270,11 @@ def _build_schedule_report(
         d_on_time = int(b["on_time_count"])
         d_late = int(b["late_count"])
 
-        flagged = d_late >= 2 or (d_late >= 1 and d_late > d_on_time)
+        flagged = d_late >= 2 or (d_late >= 1 and 2 * d_late > d_entries)
         reason: Optional[str] = None
         if d_late >= 2:
             reason = f"Repeated late ({d_late} late entries)"
-        elif d_late == 1 and d_late > d_on_time:
+        elif d_late == 1 and 2 * d_late > d_entries:
             reason = "Late arrival (>50% late)"
         elif d_late == 1:
             reason = "1 late arrival"
@@ -260,7 +300,7 @@ def _build_schedule_report(
 
     slot_rows: List[TimeSlotRow] = []
     flagged_slots_count = 0
-    for slot_key, slot_label, category in SCHEDULE_SLOTS:
+    for slot_key, slot_label, category in slots:
         arrivals = slot_counts.get(slot_key, 0)
         share = round((arrivals * 100.0) / total_entries, 1) if total_entries > 0 else 0.0
         flagged_slot = category == "LATE" and arrivals >= 2
@@ -289,7 +329,7 @@ def _build_schedule_report(
         period_label=period_label,
         start_date=start_d.isoformat(),
         end_date=end_d.isoformat(),
-        schedule_window=ENTRY_WINDOW_LABEL,
+        schedule_window=prefs.label,
         total_entries=total_entries,
         total_exits=total_exits,
         early_count=early_count,
@@ -307,28 +347,51 @@ def _build_schedule_report(
 @router.get("/report", response_model=ScheduleReportOut)
 def get_schedule_report(
     response: Response,
-    period: Literal["daily", "weekly", "monthly"] = Query(default="weekly"),
+    period: Period = "weekly", source: Source | None = None,
+    from_date: date | None = None, to_date: date | None = None,
     date_filter: Optional[date] = Query(default=None, alias="date"),
     _user: UserOut = Depends(require_user_or_admin),
     db: Session = Depends(get_db),
 ) -> ScheduleReportOut:
     response.headers["Cache-Control"] = "no-store"
-    report, _ = _build_schedule_report(db, period, date_filter)
+    report, _ = _build_schedule_report(db, period, date_filter, source, from_date, to_date)
     return report
 
 
+def _download(buf: io.StringIO, filename: str, fmt: Format):
+    if fmt == "xlsx":
+        workbook = Workbook()
+        sheet = workbook.active
+        sheet.title = "ASTRA · SISTec"
+        buf.seek(0)
+        for row in csv.reader(buf):
+            values = [int(cell) if cell.isdecimal() and len(cell) <= 9 else cell for cell in row]
+            sheet.append(values)
+            if row and row[0] in {"No.", "Date", "Total Entries", "Time Slot", "Bus Entry/Exit Schedule Report"}:
+                for cell in sheet[sheet.max_row]:
+                    cell.font = Font(bold=True, color="FFFFFF")
+                    cell.fill = PatternFill("solid", fgColor="111E33")
+        for i, column in enumerate(sheet.columns,1):
+            sheet.column_dimensions[get_column_letter(i)].width = min(64,max(12,max(len(str(c.value)) for c in column)+3))
+        sheet.freeze_panes = "A2"
+        binary = io.BytesIO()
+        workbook.save(binary)
+        filename = filename[:-4]+".xlsx"
+        payload = binary.getvalue()
+        mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    else:
+        payload = buf.getvalue().encode("utf-8-sig")
+        mime = "text/csv; charset=utf-8"
+    return Response(content=payload, media_type=mime, headers={
+        "Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control":"no-store"})
+
+
 @router.get("/export")
-def export_events_csv(
-    date_filter: Optional[date] = Query(default=None, alias="date"),
-    punctuality: Optional[Literal["ALL", "EARLY", "ON_TIME", "LATE"]] = Query(default=None),
-    event_type: Optional[Literal["ALL", "ENTRY", "EXIT"]] = Query(default=None),
-    _user: UserOut = Depends(require_user_or_admin),
-    db: Session = Depends(get_db),
-):
-    items = _filter_event_items(db, date_filter, punctuality, event_type)
+def export_events_csv(format: Format = "csv", date_filter: date | None = Query(None, alias="date"), query=Depends(filtered_events)):
+    items = (_row_to_event_out(row) for row in _order(query))
     buf = io.StringIO()
     writer = csv.writer(buf)
-    writer.writerow(["No.", "Event", "Date", "Time", "Snapshot", "Punctuality", "Variance"])
+    writer.writerow(["No.", "Event", "Date", "Time", "Snapshot", "Punctuality", "Variance", "Source", "Excluded"])
     for idx, item in enumerate(items, start=1):
         has_snap = "Available" if item.has_snapshot else "None"
         writer.writerow([
@@ -338,28 +401,23 @@ def export_events_csv(
             item.time,
             has_snap,
             item.punctuality_label,
-            item.schedule_detail,
+            item.schedule_detail, item.source_type, "Yes" if item.ignored else "No",
         ])
 
     filename = f"bus_events_{date_filter.isoformat()}.csv" if date_filter else "bus_events_report.csv"
-    return Response(
-        content=buf.getvalue().encode("utf-8-sig"),
-        media_type="text/csv; charset=utf-8",
-        headers={
-            "Content-Disposition": f'attachment; filename="{filename}"',
-            "Cache-Control": "no-store",
-        },
-    )
+    return _download(buf, filename, format)
 
 
 @router.get("/report/export")
 def export_schedule_report_csv(
-    period: Literal["daily", "weekly", "monthly"] = Query(default="weekly"),
+    format: Format = "csv",
+    period: Period = "weekly", source: Source | None = None,
+    from_date: date | None = None, to_date: date | None = None,
     date_filter: Optional[date] = Query(default=None, alias="date"),
     _user: UserOut = Depends(require_user_or_admin),
     db: Session = Depends(get_db),
 ):
-    report, detail_items = _build_schedule_report(db, period, date_filter)
+    report, detail_items = _build_schedule_report(db, period, date_filter, source, from_date, to_date)
     buf = io.StringIO()
     writer = csv.writer(buf)
 
@@ -419,14 +477,35 @@ def export_schedule_report_csv(
         writer.writerow([idx, item.label, item.date, item.time, item.punctuality_label, item.schedule_detail])
 
     filename = f"bus_schedule_{report.period}_{report.start_date}_to_{report.end_date}.csv"
-    return Response(
-        content=buf.getvalue().encode("utf-8-sig"),
-        media_type="text/csv; charset=utf-8",
-        headers={
-            "Content-Disposition": f'attachment; filename="{filename}"',
-            "Cache-Control": "no-store",
-        },
-    )
+    return _download(buf, filename, format)
+
+
+class Correction(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    event_type: Literal["ENTRY", "EXIT"]
+    ignored: bool = False
+    note: str = Field(min_length=1, max_length=500)
+
+
+@router.patch("/{event_id}", response_model=BusEventOut)
+def correct_event(event_id: int, patch: Correction, admin: UserOut = Depends(require_admin), db: Session = Depends(get_db)):
+    row = db.get(BusEvent, event_id)
+    if row is None:
+        raise HTTPException(404, "Event not found.")
+    db.add(EventRevision(event_id=row.id, changed_by=admin.username, previous_type=row.event_type,
+                         previous_ignored=row.ignored, **patch.model_dump()))
+    row.event_type, row.ignored = patch.event_type, patch.ignored
+    row.corrected_by, row.note = admin.username, patch.note
+    db.commit()
+    return _row_to_event_out(row)
+
+
+@router.get("/{event_id}/history", dependencies=[Depends(require_admin)])
+def history(event_id: int, db: Session = Depends(get_db)):
+    items = db.query(EventRevision).filter_by(event_id=event_id).order_by(EventRevision.id.desc())
+    return [dict(changed_at=r.changed_at.replace(tzinfo=timezone.utc), changed_by=r.changed_by,
+                 previous_type=r.previous_type, previous_ignored=r.previous_ignored,
+                 event_type=r.event_type, ignored=r.ignored, note=r.note) for r in items]
 
 
 @router.get("/{event_id}/snapshot")
@@ -436,7 +515,7 @@ def get_event_snapshot(
     db: Session = Depends(get_db),
 ):
     row = db.query(BusEvent).filter(BusEvent.id == event_id).first()
-    if row is None:
+    if row is None or (row.ignored and _user.role != "admin"):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Event not found.")
     snap_path = _resolve_snapshot_file(row)
     if snap_path is None:
@@ -450,15 +529,29 @@ def get_event_snapshot(
 
 @router.delete("")
 def clear_all_events(
+    source: Source | None = None,
     _admin: UserOut = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> dict[str, int]:
-    deleted = db.query(BusEvent).delete()
+    return _clear_register(db, source)
+
+
+@serialized_control
+def _clear_register(db: Session, source: Source | None) -> dict[str, int]:
+    from app.services.video_processor import camera_runner, live_runner, load_camera_config, phone_runner
+    if any(runner.is_running() for runner in (camera_runner, live_runner, phone_runner)):
+        raise HTTPException(409, "Stop monitoring before clearing a register.")
+    q = _query(db,source,include_ignored=True)
+    files = [_resolve_snapshot_file(row) for row in q if row.snapshot_path]
+    deleted = q.delete(synchronize_session=False)
     db.commit()
-    if settings.snapshots_path.exists():
-        for snap_file in settings.snapshots_path.glob("*.jpg"):
+    cfg = load_camera_config()
+    if source != "live" and cfg.source_type == "RECORDED_VIDEO":
+        camera_runner.reset_preview(None)
+    for path in files:
+        if path:
             try:
-                snap_file.unlink(missing_ok=True)
+                path.unlink(missing_ok=True)
             except OSError:
                 pass
     return {"deleted": int(deleted)}

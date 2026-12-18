@@ -30,6 +30,7 @@ def build_engine(database_url: str | None = None) -> Engine:
         cursor = dbapi_connection.cursor()
         cursor.execute("PRAGMA journal_mode=WAL")
         cursor.execute("PRAGMA busy_timeout=5000")
+        cursor.execute("PRAGMA foreign_keys=ON")
         cursor.close()
 
     return engine
@@ -44,8 +45,16 @@ def ensure_bus_events_schema(target_engine: Engine) -> None:
     Base.metadata.create_all(bind=target_engine)
     with target_engine.begin() as conn:
         cols = {row[1] for row in conn.execute(text("PRAGMA table_info(bus_events)")).fetchall()}
-        if cols and "snapshot_path" not in cols:
-            conn.execute(text("ALTER TABLE bus_events ADD COLUMN snapshot_path VARCHAR(255)"))
+        columns = {
+            "snapshot_path": "VARCHAR(255)", "source_type": "VARCHAR(32) NOT NULL DEFAULT 'LIVE'",
+            "session_id": "VARCHAR(40)", "is_demo": "BOOLEAN NOT NULL DEFAULT 0",
+            "ignored": "BOOLEAN NOT NULL DEFAULT 0", "note": "VARCHAR(500)", "corrected_by": "VARCHAR(64)",
+        }
+        for name, spec in columns.items():
+            if cols and name not in cols:
+                conn.execute(text(f"ALTER TABLE bus_events ADD COLUMN {name} {spec}"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_bus_events_session_id ON bus_events(session_id)"))
+        conn.execute(text("CREATE INDEX IF NOT EXISTS ix_gate_log ON bus_events(is_demo,ignored,occurred_at)"))
 
 
 def get_db() -> Generator[Session, None, None]:

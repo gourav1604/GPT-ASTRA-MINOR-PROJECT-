@@ -78,6 +78,8 @@ def _login(client: TestClient, username: str, password: str) -> dict[str, str]:
     resp = client.post("/api/auth/login", json={"username": username, "password": password})
     assert resp.status_code == 200, resp.text
     token = resp.json()["access_token"]
+    # These fixtures test bearer auth and must leave unauthenticated probes unauthenticated.
+    client.cookies.clear()
     return {"Authorization": f"Bearer {token}"}
 
 

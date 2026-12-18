@@ -25,10 +25,16 @@ export interface BusEventItem {
   schedule_detail: string;
   has_snapshot: boolean;
   snapshot_url: string | null;
+  source_type: string;
+  ignored: boolean;
+  note: string | null;
+  corrected_by: string | null;
 }
 
 export interface EventSummary {
   date: string;
+  date_iso: string;
+  activity: ActivityBucket[];
   entries_today: number;
   exits_today: number;
   total_today: number;
@@ -39,7 +45,7 @@ export interface EventSummary {
   schedule_window: string;
 }
 
-export type ReportPeriod = "daily" | "weekly" | "monthly";
+export type ReportPeriod = "daily" | "weekly" | "monthly" | "custom";
 
 export interface DailyScheduleRow {
   date_iso: string;
@@ -84,6 +90,7 @@ export interface ScheduleReport {
 }
 
 export interface CameraConfig {
+  demo_available: boolean;
   source_type: "RECORDED_VIDEO" | "RTSP" | "WEBCAM" | "PHONE_CAMERA";
   masked_source_uri: string | null;
   has_source_configured: boolean;
@@ -130,6 +137,7 @@ export interface TrackBox {
 }
 
 export interface MonitorStatus {
+  demo_available: boolean;
   running: boolean;
   status: string;
   source_type: string;
@@ -203,29 +211,26 @@ export interface LiveStatus {
   error_message: string | null;
 }
 
-export interface PhoneStatus {
-  running: boolean;
-  status: string;
-  phone_mode: "BROWSER" | "STREAM_URL";
-  masked_stream_url: string | null;
-  connected: boolean;
-  https_ready: boolean;
-  lan_urls: string[];
-  usb_url: string;
-  pairing_key: string;
-  fps: number;
-  processed_frames: number;
-  frame_seq: number;
-  suppressed_duplicates: number;
-  event_seq: number;
-  last_event_type: "ENTRY" | "EXIT" | null;
-  line_x1: number;
-  line_y1: number;
-  line_x2: number;
-  line_y2: number;
-  inside_ref_x: number;
-  inside_ref_y: number;
-  active_tracks: TrackBox[];
-  last_event_text: string | null;
-  error_message: string | null;
+export type DataSource = "demo" | "live";
+export type Theme = "light" | "dark" | "system";
+
+export interface ActivityBucket {
+  label: string;
+  entries: number;
+  exits: number;
+}
+
+export interface Settings {
+  entry_start: string;
+  entry_end: string;
+  timezone: string;
+  retention_days: number;
+}
+
+export interface Correction {
+  changed_at: string;
+  changed_by: string;
+  note: string;
+  event_type: "ENTRY" | "EXIT";
+  ignored: boolean;
 }

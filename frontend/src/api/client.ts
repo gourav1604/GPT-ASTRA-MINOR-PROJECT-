@@ -1,82 +1,67 @@
 export class ApiError extends Error {
-  status: number;
-  detail: string;
-  isOffline: boolean;
-
-  constructor(status: number, detail: string, isOffline = false) {
+  constructor(public status: number, public detail: string, public isOffline = false) {
     super(detail);
-    this.status = status;
-    this.detail = detail;
-    this.isOffline = isOffline;
   }
 }
 
-const TOKEN_KEY = "bus_logger_jwt_token";
-
-export function getStoredToken(): string | null {
-  return localStorage.getItem(TOKEN_KEY);
-}
-
-export function setStoredToken(token: string | null): void {
-  if (token) {
-    localStorage.setItem(TOKEN_KEY, token);
-  } else {
-    localStorage.removeItem(TOKEN_KEY);
-  }
-}
-
-export async function apiRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const token = getStoredToken();
-  const headers = new Headers(options.headers || {});
-  if (!(options.body instanceof FormData) && !headers.has("Content-Type")) {
+// The server sets a same-origin, HttpOnly session cookie on sign-in. The browser
+// sends it for the API, image streams and downloads without a token in URLs.
+export async function apiResponse(path: string, options: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(options.headers);
+  if (typeof options.body === "string" && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
-  if (token && !headers.has("Authorization")) {
-    headers.set("Authorization", `Bearer ${token}`);
-  }
-
-  let res: Response;
+  let response: Response;
   try {
-    res = await fetch(path, { ...options, cache: options.cache ?? "no-store", headers });
-  } catch {
-    throw new ApiError(
-      0,
-      "Unable to reach the backend server. Start FastAPI on port 8000 and retry.",
-      true
-    );
+    response = await fetch(path, {
+      cache: "no-store",
+      ...options,
+      headers,
+      credentials: "same-origin",
+    });
+  } catch (error) {
+    if (options.signal?.aborted) throw error;
+    throw new ApiError(0, "Could not connect to the gate server. Check the connection and retry.", true);
   }
-
-  if (!res.ok) {
-    let detail = `Request failed (${res.status})`;
-    try {
-      const errBody = await res.json();
-      if (typeof errBody?.detail === "string") {
-        detail = errBody.detail;
-      } else if (Array.isArray(errBody?.detail)) {
-        detail = errBody.detail.map((e: { msg?: string }) => e.msg || "").join("; ");
-      }
-    } catch {
-      // ignore non-json error body
+  if (!response.ok) {
+    if (response.status === 401 && !path.startsWith("/api/auth/")) {
+      window.dispatchEvent(new Event("astra:expired"));
     }
-    throw new ApiError(res.status, detail, false);
+    const json = await response.json().catch(() => null);
+    let message = `Request failed (${response.status}).`;
+    if (typeof json?.detail === "string") {
+      message = json.detail;
+    } else if (Array.isArray(json?.detail)) {
+      message = json.detail.map((issue: { loc?: string[]; msg?: string }) => {
+        const field = issue.loc?.slice(1).join(" ").replace(/_/g, " ");
+        return [field, issue.msg].filter(Boolean).join(" — ");
+      }).join(" · ") || message;
+    }
+    throw new ApiError(response.status, message, response.status === 502 || response.status === 503);
   }
+  return response;
+}
 
-  if (res.status === 204) {
-    return undefined as T;
-  }
-  return (await res.json()) as T;
+export async function apiRequest<T>(path: string, options?: RequestInit): Promise<T> {
+  const res = await apiResponse(path, options);
+  if (res.status === 204) return undefined as T;
+  return res.json();
 }
 
 export async function fetchAuthorizedFrameBlobUrl(path: string): Promise<string | null> {
-  const token = getStoredToken();
-  const headers = new Headers();
-  if (token) {
-    headers.set("Authorization", `Bearer ${token}`);
-  }
-  const res = await fetch(path, { headers, cache: "no-store" });
-  if (!res.ok) {
-    return null;
-  }
-  const blob = await res.blob();
-  return URL.createObjectURL(blob);
+  const response = await apiResponse(path);
+  return URL.createObjectURL(await response.blob());
+}
+
+export async function downloadFile(path: string, fallback: string): Promise<void> {
+  const response = await apiResponse(path);
+  const disposition = response.headers.get("Content-Disposition") || "";
+  const name = disposition.match(/filename="?([^";]+)"?/i)?.[1] || fallback;
+  const link = document.createElement("a");
+  link.download = name;
+  link.href = URL.createObjectURL(await response.blob());
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }

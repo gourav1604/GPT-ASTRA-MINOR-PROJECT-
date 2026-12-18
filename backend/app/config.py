@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 from pathlib import Path
+import secrets
 from typing import List
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
+DEMO_PATH = BACKEND_DIR / "demo" / "sistec-campus.mp4"
 
 
 class Settings(BaseSettings):
@@ -19,14 +21,14 @@ class Settings(BaseSettings):
     TIMEZONE: str = "Asia/Kolkata"
     APP_ENV: str = "development"
 
-    JWT_SECRET_KEY: str = "dev-secret-key-change-before-production-deployment-32chars"
+    JWT_SECRET_KEY: str = secrets.token_urlsafe(48)
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 480
 
     ADMIN_USERNAME: str = "admin"
-    ADMIN_PASSWORD: str = "admin1234@"
+    ADMIN_PASSWORD: str = secrets.token_urlsafe(15)
     USER_USERNAME: str = "user"
-    USER_PASSWORD: str = "User@12345"
+    USER_PASSWORD: str = secrets.token_urlsafe(15)
 
     DATABASE_URL: str = f"sqlite:///{(BACKEND_DIR / 'data' / 'bus_monitor.db').as_posix()}"
 
@@ -45,6 +47,7 @@ class Settings(BaseSettings):
     LIVE_CONF_THRESHOLD: float = 0.35
     PHONE_HTTPS_ENABLED: bool = True
     PHONE_HTTPS_PORT: int = 8443
+    DASHBOARD_PORT: int = 8000
     PHONE_NO_FRAME_TIMEOUT_SEC: float = 5.0
 
     CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:8080"

@@ -21,7 +21,7 @@ from app.services.video_processor import (
 )
 
 
-_TIME_12H_RE = re.compile(r"^(1[0-2]|[1-9]):[0-5]\d (AM|PM)$")
+_TIME_12H_RE = re.compile(r"^(1[0-2]|[1-9]):[0-5]\d:[0-5]\d (AM|PM)$")
 
 
 class _MockPhoneCapture:
@@ -256,13 +256,20 @@ def test_phone_browser_no_frames_timeout(
         status_data = {}
         while time.monotonic() < deadline:
             status_data = client.get("/api/phone/status", headers=user_headers).json()
-            if status_data.get("status") == "ERROR":
+            if status_data.get("status") == "RECONNECTING":
                 break
             time.sleep(0.05)
-
-        assert status_data["running"] is False
-        assert status_data["status"] == "ERROR"
+        assert status_data["running"] is True
+        assert status_data["status"] == "RECONNECTING"
         assert status_data["error_message"] == ERR_PHONE_TIMEOUT
+        assert client.post("/api/phone/frame", content=_encode_dummy_jpeg(), headers={"X-Phone-Key":pairing_key}).is_success
+        for _ in range(30):
+            status_data = client.get("/api/phone/status", headers=user_headers).json()
+            if status_data["status"] == "RUNNING":
+                break
+            time.sleep(.02)
+        assert status_data["status"] == "RUNNING"
+        assert status_data["error_message"] is None
     finally:
         client.post("/api/phone/stop", headers=admin_headers)
 

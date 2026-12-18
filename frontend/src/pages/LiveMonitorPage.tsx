@@ -1,557 +1,422 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
-import { Activity, Cpu, Play, ShieldCheck, Square, Volume2, VolumeX } from "lucide-react";
-import { ApiError, apiRequest, fetchAuthorizedFrameBlobUrl, getStoredToken } from "../api/client";
-import type { LiveStatus, MonitorStatus, PhoneStatus } from "../api/types";
-import { ErrorState, LoadingState, OfflineState } from "../components/StateViews";
-import { StatusBadge } from "../components/StatusBadge";
+import { useEffect, useRef, useState, type RefObject } from "react";
+import { Link, useSearchParams } from "react-router-dom";
+import {
+  ArrowDownLeft, ArrowUpRight, Film, Image as ImageIcon, Laptop, Maximize, Minimize, Pause,
+  Play, RotateCcw, SlidersHorizontal, Smartphone, Square, Video, Volume2, VolumeX, X,
+} from "lucide-react";
+import { apiRequest } from "../api/client";
+import type { BusEventItem } from "../api/types";
+import {
+  activeSource, message, selectCamera, selectDemo, sourceFromView, sourceNames, statusFor,
+  useCameraStatus, useFrame, viewNames, type CameraSettings, type Source, type Sources,
+} from "../components/camera";
+import { DirectionTag, GatePreview, referencePhoto, type Direction } from "../components/GatePreview";
+import { PhonePairing } from "../components/PhonePairing";
+import { ErrorState, LoadingState } from "../components/StateViews";
 import { VirtualLineCanvas } from "../components/VirtualLineCanvas";
 import { useAuth } from "../context/AuthContext";
+import { useWorkspace } from "../context/WorkspaceContext";
 import { playCrossingChime, unlockCrossingAudio } from "../utils/sound";
 
-function formatLiveBadgeLabel(rawStatus: string): string {
-  if (rawStatus === "RUNNING" || rawStatus === "STARTING") return "Running";
-  if (rawStatus === "ERROR" || rawStatus === "FAILED") return "Error";
-  return "Stopped";
+type View = Source | "GATE";
+type Snapshot = { url: string; title: string; detail: string };
+type Action = "start" | "stop" | "pause" | "resume" | "restart";
+const icons = { GATE: ImageIcon, RECORDED_VIDEO: Film, PHONE_CAMERA: Smartphone, WEBCAM: Laptop, RTSP: Video };
+const apiBase = { RECORDED_VIDEO: "/api/camera", PHONE_CAMERA: "/api/phone", WEBCAM: "/api/live", RTSP: "/api/camera" };
+
+function duration(seconds: number) {
+  const whole = Math.floor(seconds);
+  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
 }
 
-export const LiveMonitorPage: React.FC = () => {
-  const { user } = useAuth();
-  const isAdmin = user?.role === "admin";
-
-  const [status, setStatus] = useState<MonitorStatus | null>(null);
-  const [liveStatus, setLiveStatus] = useState<LiveStatus | null>(null);
-  const [phoneStatus, setPhoneStatus] = useState<PhoneStatus | null>(null);
-  const [frameUrl, setFrameUrl] = useState<string | null>(null);
-  const [streamKey, setStreamKey] = useState(0);
-  const [soundEnabled, setSoundEnabled] = useState(true);
-  const [flashType, setFlashType] = useState<"ENTRY" | "EXIT" | null>(null);
-  const [toastText, setToastText] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [offline, setOffline] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [actionBusy, setActionBusy] = useState(false);
-
-  const lastSeqRef = useRef<number>(-1);
-  const frameUrlRef = useRef<string | null>(null);
-  const prevEventSeqRef = useRef<number | null>(null);
-  const soundEnabledRef = useRef<boolean>(true);
-  const flashTimerRef = useRef<number | null>(null);
-
+function SnapshotDialog({ snap, close }: { snap: Snapshot; close: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
-    soundEnabledRef.current = soundEnabled;
-  }, [soundEnabled]);
-
-  const triggerCrossingAlert = useCallback(
-    (direction: "ENTRY" | "EXIT", text: string | null) => {
-      if (flashTimerRef.current !== null) {
-        window.clearTimeout(flashTimerRef.current);
-      }
-      setFlashType(direction);
-      setToastText(
-        text || (direction === "ENTRY" ? "Bus Entered Logged" : "Bus Exited Logged")
-      );
-      if (soundEnabledRef.current) {
-        playCrossingChime(direction);
-      }
-      flashTimerRef.current = window.setTimeout(() => {
-        setFlashType(null);
-        setToastText(null);
-        flashTimerRef.current = null;
-      }, 1800);
-    },
-    []
+    const el = dialog.current;
+    el?.showModal();
+    return () => el?.close();
+  }, []);
+  return (
+    <dialog className="am-modal" ref={dialog} aria-label={snap.title} onCancel={close}>
+      <div className="am-bar">
+        <h2>{snap.title}</h2><button className="am-btn" onClick={close} aria-label="Close snapshot"><X size={17} /></button>
+      </div>
+      <img src={snap.url} alt={snap.title} />
+      <div className="am-bar">{snap.detail}</div>
+    </dialog>
   );
+}
 
-  const isWebcamMode = Boolean(
-    liveStatus?.running || (!phoneStatus?.running && status?.source_type === "WEBCAM")
-  );
-  const isPhoneMode = Boolean(
-    phoneStatus?.running || (!liveStatus?.running && status?.source_type === "PHONE_CAMERA")
-  );
-
-  const loadStatus = useCallback(async () => {
-    try {
-      const [nextMonitor, nextLive, nextPhone] = await Promise.all([
-        apiRequest<MonitorStatus>("/api/monitor/status"),
-        apiRequest<LiveStatus>("/api/live/status"),
-        apiRequest<PhoneStatus>("/api/phone/status"),
-      ]);
-      setStatus(nextMonitor);
-      setLiveStatus(nextLive);
-      setPhoneStatus(nextPhone);
-      setOffline(false);
-
-      const useWebcam = Boolean(
-        nextLive.running || (!nextPhone.running && nextMonitor.source_type === "WEBCAM")
-      );
-      const usePhone = Boolean(
-        nextPhone.running || (!nextLive.running && nextMonitor.source_type === "PHONE_CAMERA")
-      );
-      const currentEventSeq = usePhone
-        ? nextPhone.event_seq
-        : useWebcam
-        ? nextLive.event_seq
-        : nextMonitor.event_seq;
-      const currentEventType = usePhone
-        ? nextPhone.last_event_type
-        : useWebcam
-        ? nextLive.last_event_type
-        : nextMonitor.last_event_type;
-      const currentEventText = usePhone
-        ? nextPhone.last_event_text
-        : useWebcam
-        ? nextLive.last_event_text
-        : nextMonitor.last_event_text;
-      const isActive = usePhone
-        ? nextPhone.running
-        : useWebcam
-        ? nextLive.running
-        : nextMonitor.running;
-
-      if (prevEventSeqRef.current === null) {
-        prevEventSeqRef.current = currentEventSeq;
-      } else if (currentEventSeq > prevEventSeqRef.current) {
-        prevEventSeqRef.current = currentEventSeq;
-        if (isActive && (currentEventType === "ENTRY" || currentEventType === "EXIT")) {
-          triggerCrossingAlert(currentEventType, currentEventText);
-        }
-      }
-
-      if (
-        nextMonitor.source_type !== "WEBCAM" &&
-        nextMonitor.source_type !== "PHONE_CAMERA" &&
-        !nextLive.running &&
-        !nextPhone.running &&
-        (nextMonitor.has_frame || nextMonitor.source_label) &&
-        nextMonitor.frame_seq !== lastSeqRef.current
-      ) {
-        const blobUrl = await fetchAuthorizedFrameBlobUrl(`/api/monitor/frame?seq=${nextMonitor.frame_seq}`);
-        if (blobUrl) {
-          if (frameUrlRef.current) {
-            URL.revokeObjectURL(frameUrlRef.current);
-          }
-          frameUrlRef.current = blobUrl;
-          setFrameUrl(blobUrl);
-          lastSeqRef.current = nextMonitor.frame_seq;
-        }
-      }
-    } catch (err) {
-      if (err instanceof ApiError && err.isOffline) {
-        setOffline(true);
-      } else {
-        setError(err instanceof Error ? err.message : "Failed to load monitor status.");
-      }
-    } finally {
-      setLoading(false);
-    }
-  }, [triggerCrossingAlert]);
-
+function Expand({ container }: { container: RefObject<HTMLDivElement> }) {
+  const [active, setActive] = useState(false);
+  const [fallback, setFallback] = useState(false);
   useEffect(() => {
-    void loadStatus();
-    return () => {
-      if (flashTimerRef.current !== null) {
-        window.clearTimeout(flashTimerRef.current);
-      }
-      if (frameUrlRef.current) {
-        URL.revokeObjectURL(frameUrlRef.current);
-        frameUrlRef.current = null;
+    const el = container.current;
+    el?.classList.toggle("am-expanded", fallback);
+    const change = () => setActive(!!document.fullscreenElement);
+    const escape = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && fallback) {
+        el?.classList.remove("am-expanded");
+        setFallback(false);
       }
     };
-  }, [loadStatus]);
+    document.addEventListener("fullscreenchange", change);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("fullscreenchange", change);
+      document.removeEventListener("keydown", escape);
+      el?.classList.remove("am-expanded");
+    };
+  }, [container, fallback]);
 
-  useEffect(() => {
-    const active = Boolean(liveStatus?.running || phoneStatus?.running || status?.running);
-    const intervalMs = liveStatus?.running || phoneStatus?.running ? 500 : active ? 400 : 2500;
-    const timer = window.setInterval(() => void loadStatus(), intervalMs);
-    return () => window.clearInterval(timer);
-  }, [liveStatus?.running, phoneStatus?.running, status?.running, loadStatus]);
-
-  const handleStart = async () => {
-    setError(null);
-    setActionBusy(true);
-    if (soundEnabled) {
-      unlockCrossingAudio();
+  async function toggle() {
+    const el = container.current;
+    if (!el) return;
+    if (document.fullscreenElement) {
+      await document.exitFullscreen();
+    } else if (fallback) {
+      el.classList.remove("am-expanded");
+      setFallback(false);
+    } else {
+      try { await el.requestFullscreen(); }
+      catch { setFallback(true); }
     }
-    try {
-      if (isPhoneMode) {
-        const next = await apiRequest<PhoneStatus>("/api/phone/start", {
-          method: "POST",
-          body: JSON.stringify({
-            phone_mode: phoneStatus?.phone_mode ?? "BROWSER",
-          }),
-        });
-        prevEventSeqRef.current = next.event_seq;
-        setPhoneStatus(next);
-        setStreamKey((k) => k + 1);
-      } else if (isWebcamMode) {
-        const next = await apiRequest<LiveStatus>("/api/live/start", {
-          method: "POST",
-          body: JSON.stringify({
-            source: "webcam",
-            camera_index: liveStatus?.camera_index ?? 0,
-          }),
-        });
-        prevEventSeqRef.current = next.event_seq;
-        setLiveStatus(next);
-        setStreamKey((k) => k + 1);
-      } else {
-        const next = await apiRequest<MonitorStatus>("/api/camera/start", { method: "POST" });
-        prevEventSeqRef.current = next.event_seq;
-        setStatus(next);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to start detection.");
-      await loadStatus();
-    } finally {
-      setActionBusy(false);
-    }
-  };
-
-  const handleStop = async () => {
-    setError(null);
-    setActionBusy(true);
-    try {
-      if (isPhoneMode) {
-        const next = await apiRequest<PhoneStatus>("/api/phone/stop", { method: "POST" });
-        setPhoneStatus(next);
-      } else if (isWebcamMode) {
-        const next = await apiRequest<LiveStatus>("/api/live/stop", { method: "POST" });
-        setLiveStatus(next);
-      } else {
-        const next = await apiRequest<MonitorStatus>("/api/camera/stop", { method: "POST" });
-        setStatus(next);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Unable to stop detection.");
-    } finally {
-      setActionBusy(false);
-    }
-  };
-
-  if (loading) return <LoadingState label="Loading live gate monitor..." />;
-  if (offline) return <OfflineState onRetry={() => void loadStatus()} />;
-  if (!status || !liveStatus || !phoneStatus) {
-    return error ? <ErrorState message={error} onRetry={() => void loadStatus()} /> : null;
   }
-
-  const running = isPhoneMode
-    ? phoneStatus.running
-    : isWebcamMode
-    ? liveStatus.running
-    : status.running;
-  const badgeValue = isPhoneMode
-    ? formatLiveBadgeLabel(phoneStatus.status)
-    : isWebcamMode
-    ? formatLiveBadgeLabel(liveStatus.status)
-    : status.status;
-  const lastEvent = isPhoneMode
-    ? phoneStatus.last_event_text
-    : isWebcamMode
-    ? liveStatus.last_event_text
-    : status.last_event_text;
-  const statusError = isPhoneMode
-    ? phoneStatus.error_message
-    : isWebcamMode
-    ? liveStatus.error_message
-    : status.error_message;
-  const liveFps = isPhoneMode
-    ? phoneStatus.fps
-    : isWebcamMode
-    ? liveStatus.fps
-    : status.fps;
-  const activeCount = isPhoneMode
-    ? phoneStatus.active_tracks.length
-    : isWebcamMode
-    ? liveStatus.active_tracks.length
-    : status.active_tracks.length;
-  const suppressedDuplicates = isPhoneMode
-    ? phoneStatus.suppressed_duplicates
-    : isWebcamMode
-    ? liveStatus.suppressed_duplicates
-    : status.suppressed_duplicates;
-  const token = getStoredToken() || "";
-  const webcamStreamUrl = `/api/live/stream?key=${streamKey}&token=${encodeURIComponent(token)}`;
-  const phoneStreamUrl = `/api/phone/stream?key=${streamKey}&token=${encodeURIComponent(token)}`;
-  const streamRingClass =
-    flashType === "ENTRY"
-      ? "border-emerald-400 ring-4 ring-emerald-400/50"
-      : flashType === "EXIT"
-      ? "border-rose-500 ring-4 ring-rose-500/50"
-      : "border-slate-700";
-
   return (
-    <div className="space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h2 className="text-xl font-bold text-slate-900">Live Monitor</h2>
-          <p className="text-sm text-slate-500">
-            Gate feed with calibrated crossing line and detected bus tracking boxes
-          </p>
-        </div>
+    <button className="am-btn" aria-label={active || fallback ? "Restore monitor" : "Full screen"} onClick={() => void toggle()}>
+      {active || fallback ? <Minimize size={18} /> : <Maximize size={18} />}
+    </button>
+  );
+}
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          <StatusBadge value={badgeValue} />
-          <button
-            type="button"
-            onClick={() => {
-              const next = !soundEnabled;
-              setSoundEnabled(next);
-              if (next) unlockCrossingAudio();
-            }}
-            title={soundEnabled ? "Mute crossing alert beep" : "Enable crossing alert beep"}
-            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-semibold transition ${
-              soundEnabled
-                ? "border-teal-300 bg-teal-50 text-teal-800 hover:bg-teal-100"
-                : "border-slate-300 bg-white text-slate-600 hover:bg-slate-100"
-            }`}
-          >
-            {soundEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
-            {soundEnabled ? "Sound On" : "Muted"}
-          </button>
-          {isAdmin && !running && (
-            <button
-              type="button"
-              onClick={() => void handleStart()}
-              disabled={
-                actionBusy ||
-                (!isWebcamMode && !isPhoneMode && !status.source_label) ||
-                (isPhoneMode && phoneStatus.phone_mode === "STREAM_URL" && !phoneStatus.masked_stream_url)
-              }
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-xs font-semibold disabled:opacity-50"
-            >
-              <Play className="w-3.5 h-3.5" />
-              {isWebcamMode || isPhoneMode ? "Start" : "Start Detection"}
+function ReferencePanel() {
+  const [params] = useSearchParams();
+  const [direction, setDirection] = useState<Direction>(params.get("example") === "ENTRY" ? "ENTRY" : "EXIT");
+  const [open, setOpen] = useState(false);
+  const container = useRef<HTMLDivElement>(null);
+  return (
+    <div className="am-player" ref={container}>
+      <GatePreview direction={direction} />
+      <div className="am-bar am-examples">
+        <div className="am-wrap" role="group" aria-label="Choose reference image">
+          {(["ENTRY", "EXIT"] as const).map((d) => (
+            <button className={d === "ENTRY" ? "am-shot" : "am-shot am-exit"} key={d}
+              aria-pressed={direction === d} onClick={() => setDirection(d)}>
+              <img src={referencePhoto(d)} alt="" />
+              <span>
+                <strong>{d === "ENTRY" ? <><ArrowUpRight size={15} />Entry</> : <><ArrowDownLeft size={15} />Exit</>}</strong>
+                {d === "ENTRY" ? "Into campus" : "Out of campus"}
+              </span>
             </button>
-          )}
-          {isAdmin && running && (
-            <button
-              type="button"
-              onClick={() => void handleStop()}
-              disabled={actionBusy}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold disabled:opacity-50"
-            >
-              <Square className="w-3.5 h-3.5" />
-              Stop
-            </button>
-          )}
+          ))}
+        </div>
+        <div className="am-wrap">
+          <button className="am-btn" onClick={() => setOpen(true)}><ImageIcon size={16} />View image</button>
+          <Expand container={container} />
         </div>
       </div>
-
-      {error && <ErrorState message={error} onRetry={() => setError(null)} />}
-
-      {!isWebcamMode && !isPhoneMode && !status.source_label && isAdmin && (
-        <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
-          No video or RTSP source configured yet.{" "}
-          <Link to="/camera" className="font-semibold underline">
-            Open Camera Setup →
-          </Link>
-        </div>
-      )}
-
-      {isPhoneMode && phoneStatus.phone_mode === "STREAM_URL" && !phoneStatus.masked_stream_url && isAdmin && (
-        <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
-          Phone IP Stream mode is selected, but no stream URL is saved yet.{" "}
-          <Link to="/camera" className="font-semibold underline">
-            Open Camera Setup →
-          </Link>
-        </div>
-      )}
-
-      <div className="relative">
-        {isPhoneMode ? (
-          phoneStatus.running ? (
-            <div
-              className={`relative w-full aspect-[16/10] bg-slate-900 rounded-xl overflow-hidden border select-none transition-all duration-150 ${streamRingClass}`}
-            >
-              <img
-                src={phoneStreamUrl}
-                alt="Live phone camera stream"
-                className="w-full h-full object-contain block"
-                onError={() => void loadStatus()}
-              />
-              {phoneStatus.phone_mode === "BROWSER" && !phoneStatus.connected && (
-                <div className="absolute inset-0 flex items-center justify-center p-4 pointer-events-none">
-                  <div className="max-w-md px-4 py-3 rounded-xl bg-slate-900/90 border border-amber-400/50 text-xs text-amber-100 text-center">
-                    Waiting for phone video frames. Open the phone HTTPS link from Camera Setup and tap{" "}
-                    <strong>Start Camera</strong> on your phone.
-                  </div>
-                </div>
-              )}
-              {lastEvent && (
-                <div className="absolute top-3 left-3 px-3 py-1.5 rounded-lg text-xs font-semibold shadow-md border bg-slate-900/90 text-teal-200 border-teal-500/60 backdrop-blur-sm">
-                  {lastEvent}
-                </div>
-              )}
-            </div>
-          ) : (
-            <VirtualLineCanvas
-              imageUrl={null}
-              calibration={{
-                line_x1: phoneStatus.line_x1,
-                line_y1: phoneStatus.line_y1,
-                line_x2: phoneStatus.line_x2,
-                line_y2: phoneStatus.line_y2,
-                inside_ref_x: phoneStatus.inside_ref_x,
-                inside_ref_y: phoneStatus.inside_ref_y,
-              }}
-              flashType={flashType}
-              lastEventText={lastEvent}
-              emptyLabel={
-                isAdmin
-                  ? phoneStatus.phone_mode === "BROWSER"
-                    ? `Phone browser camera is stopped (${phoneStatus.connected ? "phone ready" : "connect via Camera Setup"}). Click Start to begin live bus detection.`
-                    : `Phone IP stream is stopped. Click Start to begin live bus detection.`
-                  : "Phone camera detection is currently stopped."
-              }
-            />
-          )
-        ) : isWebcamMode ? (
-          liveStatus.running ? (
-            <div
-              className={`relative w-full aspect-[16/10] bg-slate-900 rounded-xl overflow-hidden border select-none transition-all duration-150 ${streamRingClass}`}
-            >
-              <img
-                src={webcamStreamUrl}
-                alt="Live laptop camera stream"
-                className="w-full h-full object-contain block"
-                onError={() => void loadStatus()}
-              />
-              {lastEvent && (
-                <div className="absolute top-3 left-3 px-3 py-1.5 rounded-lg text-xs font-semibold shadow-md border bg-slate-900/90 text-teal-200 border-teal-500/60 backdrop-blur-sm">
-                  {lastEvent}
-                </div>
-              )}
-            </div>
-          ) : (
-            <VirtualLineCanvas
-              imageUrl={null}
-              calibration={{
-                line_x1: liveStatus.line_x1,
-                line_y1: liveStatus.line_y1,
-                line_x2: liveStatus.line_x2,
-                line_y2: liveStatus.line_y2,
-                inside_ref_x: liveStatus.inside_ref_x,
-                inside_ref_y: liveStatus.inside_ref_y,
-              }}
-              flashType={flashType}
-              lastEventText={lastEvent}
-              emptyLabel={
-                isAdmin
-                  ? `Laptop camera #${liveStatus.camera_index} is stopped. Click Start to begin live bus detection.`
-                  : `Laptop camera #${liveStatus.camera_index} is currently stopped.`
-              }
-            />
-          )
-        ) : (
-          <VirtualLineCanvas
-            imageUrl={frameUrl}
-            calibration={{
-              line_x1: status.line_x1,
-              line_y1: status.line_y1,
-              line_x2: status.line_x2,
-              line_y2: status.line_y2,
-              inside_ref_x: status.inside_ref_x,
-              inside_ref_y: status.inside_ref_y,
-            }}
-            tracks={status.active_tracks}
-            flashType={flashType}
-            lastEventText={status.last_event_text}
-          />
-        )}
-
-        {flashType && toastText && (
-          <div
-            role="status"
-            className={`absolute top-3 right-3 px-4 py-2 rounded-xl text-xs font-bold shadow-lg border backdrop-blur-sm animate-pulse ${
-              flashType === "ENTRY"
-                ? "bg-emerald-600/95 text-white border-emerald-300"
-                : "bg-rose-600/95 text-white border-rose-300"
-            }`}
-          >
-            {toastText}
-          </div>
-        )}
-      </div>
-
-      <div className="p-4 rounded-xl bg-white border border-slate-200 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="text-sm font-semibold text-slate-900">
-            {lastEvent || "Last: No bus crossing detected yet"}
-          </div>
-          {isPhoneMode ? (
-            <div className="text-xs text-slate-500 font-mono tabular-nums">
-              Source:{" "}
-              {phoneStatus.phone_mode === "STREAM_URL"
-                ? phoneStatus.masked_stream_url || "Phone IP Stream"
-                : `Phone browser (${phoneStatus.connected ? "Connected" : "Waiting"})`}{" "}
-              · Frames: {phoneStatus.processed_frames}
-            </div>
-          ) : isWebcamMode ? (
-            <div className="text-xs text-slate-500 font-mono tabular-nums">
-              Source: Laptop camera #{liveStatus.camera_index} · Frames: {liveStatus.processed_frames}
-            </div>
-          ) : (
-            <div className="text-xs text-slate-500 font-mono tabular-nums">
-              {status.source_label ? `Source: ${status.source_label}` : "No source"} · Frames:{" "}
-              {status.processed_frames}
-              {status.total_frames > 0 ? ` / ${status.total_frames}` : ""}
-            </div>
-          )}
-        </div>
-
-        {/* Engineering Telemetry Strip */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-2 border-t border-slate-100 text-xs">
-          <div className="px-3 py-2 rounded-lg bg-slate-50 border border-slate-200 flex items-center gap-2">
-            <Cpu className="w-3.5 h-3.5 text-teal-600 shrink-0" />
-            <div className="min-w-0">
-              <p className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold">Pipeline</p>
-              <p className="font-semibold text-slate-800 truncate">YOLO11n (640px) + ByteTrack</p>
-            </div>
-          </div>
-          <div className="px-3 py-2 rounded-lg bg-slate-50 border border-slate-200 flex items-center gap-2">
-            <Activity className="w-3.5 h-3.5 text-sky-600 shrink-0" />
-            <div>
-              <p className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold">Live Speed</p>
-              <p className="font-mono font-bold text-slate-800 tabular-nums">{liveFps.toFixed(1)} FPS</p>
-            </div>
-          </div>
-          <div className="px-3 py-2 rounded-lg bg-slate-50 border border-slate-200">
-            <p className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold">Active Buses</p>
-            <p className="font-mono font-bold text-slate-800 tabular-nums">{activeCount} tracked</p>
-          </div>
-          <div
-            className={`px-3 py-2 rounded-lg border flex items-center gap-2 ${
-              suppressedDuplicates > 0
-                ? "bg-amber-50 border-amber-200 text-amber-900"
-                : "bg-slate-50 border-slate-200 text-slate-800"
-            }`}
-          >
-            <ShieldCheck
-              className={`w-3.5 h-3.5 shrink-0 ${
-                suppressedDuplicates > 0 ? "text-amber-600" : "text-emerald-600"
-              }`}
-            />
-            <div>
-              <p className="text-[10px] uppercase tracking-wider text-slate-500 font-semibold">
-                Duplicates Blocked
-              </p>
-              <p className="font-mono font-bold tabular-nums">{suppressedDuplicates}</p>
-            </div>
-          </div>
-        </div>
-
-        {!isWebcamMode && !isPhoneMode && status.total_frames > 0 && (
-          <div className="w-full h-2 rounded-full bg-slate-200 overflow-hidden">
-            <div
-              className="h-full bg-teal-600 transition-all duration-300"
-              style={{ width: `${Math.min(100, status.progress_pct)}%` }}
-            />
-          </div>
-        )}
-
-        {statusError && <ErrorState message={statusError} />}
-      </div>
+      {open && <SnapshotDialog snap={{
+        url: referencePhoto(direction), title: direction === "ENTRY" ? "Campus entry" : "Campus exit",
+        detail: "SISTec reference image · No event recorded",
+      }} close={() => setOpen(false)} />}
     </div>
   );
-};
+}
+
+async function waitForStop() {
+  for (let attempt = 0; attempt < 60; attempt++) {
+    const { running } = await apiRequest<Sources["video"]>("/api/monitor/status");
+    if (!running) return;
+    await new Promise((resolve) => window.setTimeout(resolve, 150));
+  }
+  throw new Error("Camera is still stopping. Wait for it to stop and press Start.");
+}
+
+function DetectionPanel({ source, cameras, admin, refresh, offline }: {
+  source: Source;
+  cameras: Sources;
+  admin: boolean;
+  refresh: () => void;
+  offline: boolean;
+}) {
+  const [busy, setBusy] = useState<Action | null>(null);
+  const [error, setError] = useState("");
+  const [last, setLast] = useState<BusEventItem | null>(null);
+  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
+  const [flash, setFlash] = useState<Direction | null>(null);
+  const [muted, setMuted] = useState(() => localStorage.getItem("astra-muted") === "true");
+  const [streamError, setStreamError] = useState(false);
+  const [attempt, retry] = useState(0);
+  const [savedVideo, setSavedVideo] = useState<string | null>(null);
+  const player = useRef<HTMLDivElement>(null);
+  const lastSeq = useRef<number | null>(null);
+  const timer = useRef<number>();
+  const { phone, video, webcam } = cameras;
+  const status = statusFor(cameras, source);
+  const recorded = source === "RECORDED_VIDEO";
+  const mobile = source === "PHONE_CAMERA";
+  const rtsp = source === "RTSP";
+  const browser = mobile && phone.phone_mode === "BROWSER";
+  const selected = video.source_type === source;
+  const running = status.running;
+  const paused = status.status === "PAUSED";
+  const transition = ["STARTING", "STOPPING"].includes(status.status);
+  const hasVideo = selected && !!video.source_label;
+  const canStream = !offline && (!mobile || phone.connected);
+  const base = apiBase[source];
+  const eventSource = recorded ? "demo" : "live";
+  const setup = `/camera?view=${viewNames[source]}`;
+  const sessionId = status.session_id;
+  const stillUrl = (recorded || rtsp) && hasVideo && !offline && (video.has_frame || (recorded && !running))
+    ? `/api/monitor/frame?seq=${video.frame_seq}&retry=${attempt}` : null;
+  const still = useFrame(stillUrl, stillUrl ? sessionId || video.source_label : null);
+  const preview = !running && browser && admin && phone.connected;
+  const stream = canStream && (mobile || source === "WEBCAM") && (running || preview)
+    ? `${base}/stream?attempt=${attempt}&preview=${preview ? 1 : 0}` : null;
+
+  useEffect(() => {
+    if (!admin || !recorded || hasVideo) return;
+    const controller = new AbortController();
+    apiRequest<CameraSettings>("/api/camera", { signal: controller.signal })
+      .then((cfg) => setSavedVideo(cfg.masked_video_uri || null))
+      .catch((e) => { if (!controller.signal.aborted) setError(message(e)); });
+    return () => controller.abort();
+  }, [admin, recorded, hasVideo]);
+
+  useEffect(() => {
+    if (!streamError) return;
+    const tid = window.setTimeout(() => { retry((n) => n + 1); setStreamError(false); }, 2500);
+    return () => window.clearTimeout(tid);
+  }, [streamError]);
+
+  useEffect(() => {
+    if (lastSeq.current !== null && status.event_seq > lastSeq.current && status.last_event_type) {
+      if (!muted) playCrossingChime(status.last_event_type);
+      setFlash(status.last_event_type);
+      window.clearTimeout(timer.current);
+      timer.current = window.setTimeout(() => setFlash(null), 1800);
+    }
+    lastSeq.current = status.event_seq;
+  }, [status.event_seq, status.last_event_type, muted]);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+
+  // Only show real snapshots from this run. A restart or source change can't inherit an old crossing.
+  useEffect(() => {
+    setLast(null);
+    if (!sessionId || !status.last_event_type) return;
+    const controller = new AbortController();
+    const qs = new URLSearchParams({ source: eventSource, session_id: sessionId, limit: "1" });
+    apiRequest<BusEventItem[]>(`/api/events?${qs}`, { signal: controller.signal })
+      .then((items) => { if (!controller.signal.aborted) setLast(items[0] ?? null); })
+      .catch((e) => { if (!controller.signal.aborted) setError(message(e)); });
+    return () => controller.abort();
+  }, [eventSource, sessionId, status.event_seq, status.last_event_type, running]);
+
+  async function action(command: Action) {
+    if (busy) return;
+    if (!muted) unlockCrossingAudio();
+    setError("");
+    setBusy(command);
+    try {
+      if (command === "restart") {
+        await apiRequest(`${base}/stop`, { method: "POST" });
+        await waitForStop();
+      }
+      if (command === "start" || command === "restart") {
+        if (recorded && !hasVideo) {
+          const cfg = await apiRequest<CameraSettings>("/api/camera");
+          if (cfg.masked_video_uri) await selectCamera({ source_type: source });
+          else await selectDemo();
+        } else if (!selected) {
+          await selectCamera({ source_type: source });
+        }
+        const payload = mobile ? { phone_mode: phone.phone_mode }
+          : source === "WEBCAM" ? { source: "webcam", camera_index: webcam.camera_index } : undefined;
+        const next = await apiRequest<Sources["video"] | Sources["phone"] | Sources["webcam"]>(
+          `${base}/start`, { method: "POST", body: JSON.stringify(payload) },
+        );
+        lastSeq.current = next.event_seq;
+        setFlash(null);
+        setLast(null);
+        retry((n) => n + 1);
+      } else {
+        await apiRequest(`${base}/${command}`, { method: "POST" });
+      }
+    } catch (e) {
+      setError(message(e));
+    } finally {
+      refresh();
+      setBusy(null);
+    }
+  }
+
+  function toggleSound() {
+    if (muted) {
+      unlockCrossingAudio();
+      playCrossingChime("ENTRY");
+    }
+    setMuted(!muted);
+    localStorage.setItem("astra-muted", String(!muted));
+  }
+
+  const canStart = !offline && !busy && !transition && (!rtsp || hasVideo) &&
+    (!recorded || hasVideo || !!savedVideo || video.demo_available) &&
+    (!mobile || (browser ? phone.connected : !!phone.masked_stream_url));
+  const previewImage = preview ? stream : (recorded && video.processed_frames === 0 && !running ? still : null);
+  const image = stream || still;
+  const statusText = offline ? "Offline" : paused ? "Paused" : transition ? (status.status === "STOPPING" ? "Stopping" : "Starting")
+    : running ? (mobile && !phone.connected ? "Reconnecting" : "Detecting")
+    : status.status === "COMPLETED" ? "Completed" : browser && phone.connected ? "Connected · Preview only" : "Stopped";
+  const upload = recorded && admin && !running && !hasVideo;
+  const needsPhone = browser && !phone.connected && !running && admin;
+  const errorText = error || (selected ? status.error_message : null);
+  const durationSec = video.duration_sec || (video.source_fps ? video.total_frames / video.source_fps : 0);
+
+  return (
+    <>
+      {errorText && <ErrorState message={errorText} />}
+      <div className="am-player" ref={player}>
+        <div className={`am-stage ${flash ? "am-flash-" + flash : ""}`}>
+          {offline ? <div className="am-empty">Camera status unavailable. Reconnecting…</div>
+            : needsPhone ? <PhonePairing phone={phone} refresh={refresh} compact />
+            : streamError || still === null ?
+              <div className="am-empty">
+                {streamError ? "Stream interrupted. Reconnecting…" : "Could not load the current frame."}
+                <button className="am-btn" onClick={() => { retry((n) => n + 1); setStreamError(false); }}>Retry</button>
+              </div>
+            : previewImage ? <VirtualLineCanvas imageUrl={previewImage}
+                calibration={{ ...status, hysteresis_margin: .025 }} onImageError={() => setStreamError(true)} />
+            : image ? <img className="am-feed" src={image} alt={sourceNames[source]} onError={() => setStreamError(true)} />
+            : <div className="am-empty">
+                <Video size={30} />
+                {running ? (mobile && !phone.connected ? "Waiting for phone frames. Keep the phone camera open." : "Waiting for the first frame…")
+                  : upload && savedVideo ? `Start detection on ${savedVideo} or choose a different recording in Camera Setup.`
+                  : upload ? (video.demo_available ? "Start the included SISTec demo or upload a recording in Camera Setup." : "Upload a recording in Camera Setup to begin detection.")
+                  : recorded && hasVideo ? "Loading preview…"
+                  : mobile && !browser && !phone.masked_stream_url ? "Set the phone IP camera URL in Camera Setup."
+                  : `${sourceNames[source]} is stopped.`}
+                {admin && !running && <Link to={setup} className="am-btn">Camera Setup</Link>}
+              </div>}
+          {flash && <div role="status" className="am-alert"><DirectionTag direction={flash} /></div>}
+        </div>
+        <div className="am-controls">
+          <span className="am-state">{busy ? "Please wait…" : statusText}</span>
+          {admin && (!running ? (
+            <button className="am-btn am-key" disabled={!canStart} onClick={() => void action("start")}>
+              <Play size={15} />{recorded && !hasVideo && !savedVideo && video.demo_available ? "Start demo" : "Start detection"}
+            </button>
+          ) : <>
+            {recorded && <>
+              <button className="am-btn" disabled={!!busy || transition} onClick={() => void action(paused ? "resume" : "pause")}>
+                {paused ? <><Play size={15} />Resume</> : <><Pause size={15} />Pause</>}
+              </button>
+              <button className="am-btn" disabled={!!busy || transition} onClick={() => void action("restart")}>
+                <RotateCcw size={15} />Restart
+              </button>
+            </>}
+            <button className="am-btn am-stop" disabled={!!busy || status.status === "STOPPING"} onClick={() => void action("stop")}>
+              <Square size={14} />Stop
+            </button>
+          </>)}
+          {recorded && hasVideo && video.total_frames > 0 && (
+            <span className="am-progress">
+              <progress max={100} value={video.progress_pct} aria-label="Detection progress" />
+              {durationSec ? `${duration(durationSec * video.progress_pct / 100)} / ${duration(durationSec)}` : `${video.progress_pct}%`}
+            </span>
+          )}
+          <div className="am-wrap am-right">
+            <button className="am-btn" aria-label={muted ? "Enable sound alerts" : "Mute sound alerts"}
+              title={muted ? "Enable sound alerts" : "Mute sound alerts"} onClick={toggleSound}>
+              {muted ? <VolumeX size={18} /> : <Volume2 size={18} />}
+            </button>
+            <Expand container={player} />
+          </div>
+        </div>
+      </div>
+      <div className="am-bar">
+        <div className="am-wrap">
+          {last?.snapshot_url && <img className="am-thumb" src={last.snapshot_url} alt="Last crossing" />}
+          <div>
+            <p>Latest crossing</p>
+            <strong aria-live="polite">{last ? `${last.label} · ${last.date} · ${last.time}` :
+              status.last_event_text || "No crossings this session"}</strong>
+          </div>
+        </div>
+        {last?.snapshot_url && <button className="am-btn" onClick={() => setSnapshot({
+          url: last.snapshot_url!, title: `Bus ${last.label.toLowerCase()}`, detail: `${last.date} · ${last.time} · ${sourceNames[source]}`,
+        })}><ImageIcon size={15} />View snapshot</button>}
+      </div>
+      <div className="am-details">
+        <span>{recorded || rtsp ? hasVideo ? video.source_label : sourceNames[source] : sourceNames[source]}</span>
+        {mobile && <span>{phone.connected ? "Connected" : "Not connected"}</span>}
+        <span>{status.fps.toFixed(1)} FPS</span>
+        <span>{status.active_tracks.length} tracked</span>
+        <span>{status.suppressed_duplicates} duplicates blocked</span>
+        {status.active_tracks.map((t) => <span key={t.track_id}>Bus confidence {Math.round(t.conf * 100)}%</span>)}
+      </div>
+      {snapshot && <SnapshotDialog snap={snapshot} close={() => setSnapshot(null)} />}
+    </>
+  );
+}
+
+export function LiveMonitorPage() {
+  const { user } = useAuth();
+  const { setSource } = useWorkspace();
+  const admin = user?.role === "admin";
+  const [search, setSearch] = useSearchParams();
+  const { cameras, error, refresh } = useCameraStatus(true);
+  const active = cameras && activeSource(cameras);
+  const chosen: View = sourceFromView(search) ?? "GATE";
+  const [view, setView] = useState<View | null>(null);
+  const selected = view ?? active ?? chosen;
+
+  useEffect(() => {
+    if (cameras && !view) setView(active ?? chosen);
+  }, [active, cameras, chosen, view]);
+  useEffect(() => {
+    setSource(selected === "GATE" || selected === "RECORDED_VIDEO" ? "demo" : "live");
+  }, [setSource, selected]);
+
+  if (!cameras) return error ? <ErrorState message={error} onRetry={refresh} /> : <LoadingState label="Checking cameras…" />;
+
+  const tabs: View[] = ["GATE", "RECORDED_VIDEO", "PHONE_CAMERA"];
+  for (const id of ["WEBCAM", "RTSP"] as const) {
+    if (active === id || selected === id || cameras.video.source_type === id) tabs.push(id);
+  }
+  function switchView(id: View) {
+    setView(id);
+    setSearch(id === "GATE" ? {} : { view: viewNames[id] }, { replace: true });
+  }
+  const setupPath = selected === "GATE" ? "/camera" : `/camera?view=${viewNames[selected]}`;
+
+  return (
+    <div className="am-root">
+      {error && <ErrorState message={error} onRetry={refresh} />}
+      {active && active !== selected && (
+        <div className="am-warning">
+          {sourceNames[active]} is active. <button onClick={() => switchView(active)}>Return to detection</button>
+        </div>
+      )}
+      <section className="am-panel">
+        <div className="am-bar">
+          <div className="am-switch">
+            {tabs.map((id) => {
+              const Icon = icons[id];
+              return <button key={id} aria-pressed={selected === id} onClick={() => switchView(id)}>
+                <Icon size={15} />{id === "GATE" ? "Gate preview" : sourceNames[id]}
+              </button>;
+            })}
+          </div>
+          {admin && <Link className="am-btn" to={setupPath}><SlidersHorizontal size={15} />Virtual line</Link>}
+        </div>
+        {selected === "GATE" ? <ReferencePanel />
+          : active && active !== selected ? <div className="am-stage"><div className="am-empty">
+              Stop {sourceNames[active]} before starting another source.
+              <button className="am-btn am-key" onClick={() => switchView(active)}>Show active camera</button>
+            </div></div>
+          : <DetectionPanel key={selected} source={selected} cameras={cameras} admin={admin}
+              refresh={refresh} offline={!!error} />}
+      </section>
+    </div>
+  );
+}

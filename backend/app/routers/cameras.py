@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 from pathlib import Path
 
 import cv2
-from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
 
-from app.config import settings
+from app.config import DEMO_PATH, settings
 from app.schemas import (
     CameraConfigOut,
     CameraConfigUpdate,
@@ -26,6 +27,9 @@ from app.services.geometry import VirtualLineConfig
 from app.services.video_processor import (
     CameraConfig,
     camera_runner,
+    phone_runner,
+    live_runner,
+    serialized_control,
     capture_preview_jpeg,
     load_camera_config,
     masked_source_label,
@@ -39,6 +43,20 @@ router = APIRouter(tags=["Camera & Live Monitor"])
 _ALLOWED_VIDEO_EXTS = {".mp4", ".avi", ".mov", ".mkv"}
 
 
+def _idle():
+    if camera_runner.is_running() or phone_runner.is_running() or live_runner.is_running():
+        raise HTTPException(409, "Stop detection before changing the camera or line.")
+
+
+def _recording_start(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    try:
+        return datetime.fromisoformat(raw).isoformat()
+    except ValueError as exc:
+        raise HTTPException(422, "Invalid recording start date/time.") from exc
+
+
 def _config_to_out(cfg: CameraConfig) -> CameraConfigOut:
     if cfg.source_type == "WEBCAM":
         has_source = True
@@ -48,8 +66,12 @@ def _config_to_out(cfg: CameraConfig) -> CameraConfigOut:
         has_source = bool(cfg.source_uri)
 
     return CameraConfigOut(
+        demo_available=DEMO_PATH.is_file(),
         source_type=cfg.source_type,  # type: ignore[arg-type]
         masked_source_uri=masked_source_label(cfg),
+        masked_video_uri=Path(cfg.video_uri).name if cfg.video_uri else None,
+        masked_rtsp_uri=mask_rtsp_url(cfg.rtsp_uri),
+        recording_start=cfg.recording_start,
         has_source_configured=has_source,
         line_x1=cfg.line_x1,
         line_y1=cfg.line_y1,
@@ -124,17 +146,27 @@ def update_camera(
     payload: CameraConfigUpdate,
     _admin: UserOut = Depends(require_admin),
 ) -> CameraConfigOut:
+    return _apply_camera_config(payload)
+
+
+@serialized_control
+def _apply_camera_config(payload: CameraConfigUpdate) -> CameraConfigOut:
+    _idle()
     cfg = load_camera_config()
+    previous = (cfg.source_type, cfg.source_uri)
     if payload.source_type is not None:
         cfg.source_type = payload.source_type
-    if payload.source_uri is not None:
+        cfg.source_uri = {"RTSP": cfg.rtsp_uri, "RECORDED_VIDEO": cfg.video_uri}.get(cfg.source_type)
+    if "recording_start" in payload.model_fields_set:
+        cfg.recording_start = _recording_start(payload.recording_start)
+    if payload.source_uri:
         if cfg.source_type == "RTSP":
             try:
                 cfg.source_uri = validate_rtsp_url(payload.source_uri)
             except ValueError as exc:
                 raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
-        else:
-            cfg.source_uri = payload.source_uri
+        elif payload.source_uri != cfg.source_uri:
+            raise HTTPException(422, "Use the upload or built-in demo action to select a recording.")
 
     if payload.line_x1 is not None:
         cfg.line_x1 = payload.line_x1
@@ -196,14 +228,22 @@ def update_camera(
 
     _validate_line(cfg)
     save_camera_config(cfg)
+    if previous != (cfg.source_type, cfg.source_uri) or payload.model_fields_set.intersection({
+        "line_x1", "line_y1", "line_x2", "line_y2", "inside_ref_x", "inside_ref_y",
+        "hysteresis_margin", "recording_start",
+    }):
+        camera_runner.reset_preview(None, cfg.source_type, masked_source_label(cfg))
     return _config_to_out(cfg)
 
 
 @router.post("/api/camera/upload-video", response_model=CameraConfigOut)
 async def upload_video(
     file: UploadFile = File(...),
+    recording_start: str | None = Form(None),
     _admin: UserOut = Depends(require_admin),
 ) -> CameraConfigOut:
+    _idle()
+    recording_start = _recording_start(recording_start)
     filename = Path(file.filename or "gate_video.mp4").name
     ext = Path(filename).suffix.lower()
     if ext not in _ALLOWED_VIDEO_EXTS:
@@ -247,17 +287,39 @@ async def upload_video(
             detail="Uploaded file could not be decoded as a valid video.",
         )
 
+    try:
+        return _select_video(dest_path, recording_start)
+    except Exception:
+        dest_path.unlink(missing_ok=True)
+        raise
+
+
+@serialized_control
+def _select_video(path: Path, recording_start: str | None) -> CameraConfigOut:
+    _idle()
+    preview = capture_preview_jpeg(str(path))
+    if not preview:
+        raise HTTPException(400, "The recording could not be opened.")
     cfg = load_camera_config()
     cfg.source_type = "RECORDED_VIDEO"
-    cfg.source_uri = str(dest_path)
+    cfg.source_uri = str(path)
+    cfg.recording_start = recording_start
+    if path == DEMO_PATH:
+        # Inside the campus looking out. Use the road segment crossed by the buses.
+        cfg.line_x1, cfg.line_x2 = .20, .60
+        cfg.line_y1 = cfg.line_y2 = .40
+        cfg.inside_ref_x, cfg.inside_ref_y = .40, .75
+        cfg.hysteresis_margin = .025
     save_camera_config(cfg)
-
-    camera_runner.reset_preview(
-        capture_preview_jpeg(str(dest_path)),
-        source_type="RECORDED_VIDEO",
-        source_label=masked_source_label(cfg),
-    )
+    camera_runner.reset_preview(preview, cfg.source_type, masked_source_label(cfg))
     return _config_to_out(cfg)
+
+
+@router.post("/api/camera/demo", response_model=CameraConfigOut)
+def select_builtin_demo(_admin: UserOut = Depends(require_admin)):
+    if not DEMO_PATH.is_file():
+        raise HTTPException(404, "Built-in recording is missing. Upload a video in Camera Setup.")
+    return _select_video(DEMO_PATH, None)
 
 
 @router.post("/api/camera/test-rtsp", response_model=RtspTestResponse)
@@ -301,6 +363,23 @@ def stop_detection(
     return MonitorStatusOut(**camera_runner.stop())
 
 
+@router.post("/api/camera/pause", response_model=MonitorStatusOut)
+def pause_video(_admin: UserOut = Depends(require_admin)):
+    return _playback(True)
+
+
+@router.post("/api/camera/resume", response_model=MonitorStatusOut)
+def resume_video(_admin: UserOut = Depends(require_admin)):
+    return _playback(False)
+
+
+def _playback(paused: bool):
+    try:
+        return camera_runner.pause(paused)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
 @router.get("/api/monitor/status", response_model=MonitorStatusOut)
 def get_monitor_status(
     _user: UserOut = Depends(require_user_or_admin),
@@ -310,9 +389,16 @@ def get_monitor_status(
 
 @router.get("/api/monitor/frame")
 def get_monitor_frame(
+    preview: bool = False,
     _user: UserOut = Depends(require_user_or_admin),
 ):
-    jpg = camera_runner.get_frame_jpeg()
+    if preview:
+        if _user.role != "admin":
+            raise HTTPException(403, "Only administrators can calibrate the camera.")
+        cfg = load_camera_config()
+        jpg = capture_preview_jpeg(cfg.source_uri) if cfg.source_uri and cfg.source_type in ("RTSP", "RECORDED_VIDEO") else None
+    else:
+        jpg = camera_runner.get_frame_jpeg()
     if jpg is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No video frame available yet.")
     return Response(content=jpg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})

@@ -22,6 +22,12 @@ class TokenResponse(BaseModel):
 
 
 class BusEventOut(BaseModel):
+    source_type: str = "LIVE"
+    session_id: Optional[str] = None
+    is_demo: bool = False
+    ignored: bool = False
+    corrected_by: Optional[str] = None
+    note: Optional[str] = None
     id: int
     event_type: Literal["ENTRY", "EXIT"]
     label: Literal["Entered", "Exited"]
@@ -36,6 +42,8 @@ class BusEventOut(BaseModel):
 
 
 class EventSummaryOut(BaseModel):
+    date_iso: str = ""
+    activity: list[dict] = Field(default_factory=list)
     date: str
     entries_today: int
     exits_today: int
@@ -72,7 +80,7 @@ class TimeSlotRow(BaseModel):
 
 
 class ScheduleReportOut(BaseModel):
-    period: Literal["daily", "weekly", "monthly"]
+    period: Literal["daily", "weekly", "monthly", "custom"]
     period_label: str
     start_date: str
     end_date: str
@@ -90,6 +98,10 @@ class ScheduleReportOut(BaseModel):
 
 
 class CameraConfigOut(BaseModel):
+    demo_available: bool = False
+    masked_video_uri: Optional[str] = None
+    masked_rtsp_uri: Optional[str] = None
+    recording_start: Optional[str] = None
     source_type: Literal["RECORDED_VIDEO", "RTSP", "WEBCAM", "PHONE_CAMERA"]
     masked_source_uri: Optional[str] = None
     has_source_configured: bool = False
@@ -121,6 +133,7 @@ class CameraConfigOut(BaseModel):
 
 
 class CameraConfigUpdate(BaseModel):
+    recording_start: Optional[str] = None
     source_type: Optional[Literal["RECORDED_VIDEO", "RTSP", "WEBCAM", "PHONE_CAMERA"]] = None
     source_uri: Optional[str] = None
     line_x1: Optional[float] = Field(default=None, ge=0.0, le=1.0)
@@ -169,6 +182,12 @@ class TrackBoxOut(BaseModel):
 
 
 class MonitorStatusOut(BaseModel):
+    demo_available: bool = False
+    session_id: Optional[str] = None
+    source_fps: float = 0.0
+    duration_sec: float = 0.0
+    is_demo: bool = False
+    recording_start: Optional[str] = None
     running: bool
     status: str
     source_type: str
@@ -199,6 +218,7 @@ class LiveStartRequest(BaseModel):
 
 
 class LiveStatusOut(BaseModel):
+    session_id: Optional[str] = None
     running: bool
     status: str
     source: Literal["webcam"] = "webcam"
@@ -230,6 +250,7 @@ class PhoneTestUrlRequest(BaseModel):
 
 
 class PhoneStatusOut(BaseModel):
+    session_id: Optional[str] = None
     running: bool
     status: str
     phone_mode: Literal["BROWSER", "STREAM_URL"] = "BROWSER"

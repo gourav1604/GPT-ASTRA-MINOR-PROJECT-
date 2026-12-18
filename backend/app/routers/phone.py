@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import io
+import qrcode
 import secrets
 import time
 from typing import Literal, Optional
 
 import cv2
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, StreamingResponse, Response
 
 from app.config import settings
 from app.schemas import PhoneStartRequest, PhoneStatusOut, PhoneTestUrlRequest, RtspTestResponse, UserOut
@@ -32,7 +34,8 @@ _PHONE_PAGE_HTML = """<!doctype html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
-  <title>Phone Camera — Bus Entry/Exit Logger</title>
+  <title>ASTRA AI · SISTec phone camera</title>
+  <meta name="referrer" content="no-referrer" />
   <style>
     * { box-sizing: border-box; }
     body {
@@ -66,7 +69,7 @@ _PHONE_PAGE_HTML = """<!doctype html>
       overflow: hidden;
       border: 1px solid #334155;
     }
-    video { width: 100%; height: 100%; object-fit: cover; display: block; }
+    video { width: 100%; height: 100%; object-fit: contain; display: block; }
     .badge {
       display: inline-block;
       margin-top: 12px;
@@ -106,7 +109,7 @@ _PHONE_PAGE_HTML = """<!doctype html>
       cursor: pointer;
     }
     button:disabled { opacity: 0.5; cursor: not-allowed; }
-    .btn-primary { background: #10b981; color: #022c22; }
+    .btn-primary { background: #ffca3d; color: #111e33; }
     .btn-stop { background: #ef4444; color: #fff; }
     .btn-sec { background: #334155; color: #f8fafc; grid-column: span 2; }
     .key-row {
@@ -129,8 +132,8 @@ _PHONE_PAGE_HTML = """<!doctype html>
 </head>
 <body>
   <div class="card">
-    <h1>Phone Camera Streamer</h1>
-    <p class="sub">Streams live video to your laptop Bus Entry/Exit Time Logger.</p>
+    <h1>ASTRA <span style="color:#ffca3d">AI</span> · SISTec</h1>
+    <p class="sub">Phone Camera Streamer · Keep the phone steady in landscape. Leave this page open while monitoring.</p>
 
     <div class="video-wrap">
       <video id="preview" autoplay playsinline muted></video>
@@ -149,7 +152,7 @@ _PHONE_PAGE_HTML = """<!doctype html>
     </div>
 
     <div class="key-row">
-      <input id="keyInput" type="text" placeholder="Pairing key from Camera Setup" />
+      <input id="keyInput" type="password" autocomplete="off" aria-label="Pairing key" placeholder="Pairing key from Camera Setup" />
     </div>
 
     <p class="hint">
@@ -168,9 +171,10 @@ _PHONE_PAGE_HTML = """<!doctype html>
       const btnFlip = document.getElementById("btnFlip");
       const keyInput = document.getElementById("keyInput");
 
-      const params = new URLSearchParams(window.location.search);
+      const params = new URLSearchParams(window.location.hash.slice(1) || window.location.search);
       if (params.get("key")) {
         keyInput.value = params.get("key").trim();
+        history.replaceState(null, "", location.pathname);
       }
 
       const canvas = document.createElement("canvas");
@@ -181,6 +185,7 @@ _PHONE_PAGE_HTML = """<!doctype html>
       let facing = "environment";
       let timerId = null;
       let inFlight = false;
+      let generation = 0;
       let sentFrames = 0;
 
       function setStatus(text, kind) {
@@ -189,6 +194,7 @@ _PHONE_PAGE_HTML = """<!doctype html>
       }
 
       function stopMedia() {
+        generation += 1;
         running = false;
         if (timerId !== null) {
           clearTimeout(timerId);
@@ -228,6 +234,8 @@ _PHONE_PAGE_HTML = """<!doctype html>
 
       async function sendNextFrame() {
         if (!running) return;
+        const session = generation;
+        let timeout;
         const started = performance.now();
         if (!inFlight && video.readyState >= 2 && video.videoWidth > 0) {
           inFlight = true;
@@ -241,14 +249,17 @@ _PHONE_PAGE_HTML = """<!doctype html>
             const blob = await new Promise((resolve) =>
               canvas.toBlob(resolve, "image/jpeg", 0.72)
             );
-            if (blob && running) {
-              const keyVal = encodeURIComponent(keyInput.value.trim());
-              const resp = await fetch("/api/phone/frame?key=" + keyVal, {
+            if (blob && running && session === generation) {
+              const controller = new AbortController();
+              timeout = setTimeout(() => controller.abort(), 3500);
+              const resp = await fetch("/api/phone/frame", {
                 method: "POST",
-                headers: { "Content-Type": "image/jpeg" },
+                headers: { "Content-Type": "image/jpeg", "X-Phone-Key": keyInput.value.trim() },
+                signal: controller.signal,
                 body: blob,
               });
               const data = await resp.json().catch(() => ({}));
+              if (session !== generation) return;
               if (!resp.ok) {
                 setStatus(data.detail || "Upload rejected (" + resp.status + ")", "err");
                 if (resp.status === 403) {
@@ -263,17 +274,18 @@ _PHONE_PAGE_HTML = """<!doctype html>
                   setStatus("Connected — Preview active on laptop (" + sentFrames + ")", "ok");
                 }
                 eventBox.textContent = data.last_event_text
-                  ? "Last: " + data.last_event_text
+                  ? data.last_event_text
                   : (data.running ? "Detection active — watching gate line..." : "Ready — click Start on laptop Live Monitor");
               }
             }
           } catch (_err) {
-            setStatus("Network interrupted — retrying...", "err");
+            if (session === generation) setStatus("Network interrupted — retrying...", "err");
           } finally {
+            clearTimeout(timeout);
             inFlight = false;
           }
         }
-        if (running) {
+        if (running && session === generation) {
           const elapsed = performance.now() - started;
           const wait = Math.max(15, 85 - elapsed);
           timerId = setTimeout(sendNextFrame, wait);
@@ -287,10 +299,10 @@ _PHONE_PAGE_HTML = """<!doctype html>
         }
         try {
           setStatus("Starting phone camera...", "");
+          btnStart.disabled = true;
           await openCamera();
           sentFrames = 0;
           running = true;
-          btnStart.disabled = true;
           btnStop.disabled = false;
           sendNextFrame();
         } catch (err) {
@@ -303,6 +315,7 @@ _PHONE_PAGE_HTML = """<!doctype html>
         stopMedia();
         setStatus("Camera stopped", "");
       });
+      window.addEventListener("pagehide", stopMedia);
 
       btnFlip.addEventListener("click", async () => {
         facing = facing === "environment" ? "user" : "environment";
@@ -310,6 +323,7 @@ _PHONE_PAGE_HTML = """<!doctype html>
           try {
             await openCamera();
           } catch (err) {
+            stopMedia();
             setStatus(err && err.message ? err.message : "Unable to switch camera.", "err");
           }
         } else {
@@ -333,6 +347,16 @@ def phone_camera_page() -> HTMLResponse:
     return HTMLResponse(content=_PHONE_PAGE_HTML, headers={"Cache-Control": "no-store"})
 
 
+@router.get("/api/phone/qr")
+def pairing_code(index: int = Query(0, ge=0), _admin: UserOut = Depends(require_admin)):
+    urls = phone_runner.get_status()["lan_urls"]
+    if index >= len(urls):
+        raise HTTPException(404, "No phone link is available on that network.")
+    buf = io.BytesIO()
+    qrcode.make(urls[index]).save(buf, format="PNG")
+    return Response(buf.getvalue(), media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
 @router.post("/api/phone/frame")
 async def upload_phone_frame(
     request: Request,
@@ -342,20 +366,20 @@ async def upload_phone_frame(
     """Receive one JPEG frame pushed from the phone browser."""
     cfg = load_camera_config()
     provided = (key or x_phone_key or "").strip()
-    if not provided or not secrets.compare_digest(provided, cfg.phone_key):
+    if not provided.isascii() or not provided or not secrets.compare_digest(provided, cfg.phone_key):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Invalid phone pairing key. Re-open the link shown in Camera Setup.",
         )
 
-    body = await request.body()
+    chunks = bytearray()
+    async for chunk in request.stream():
+        if len(chunks) + len(chunk) > _MAX_PHONE_FRAME_BYTES:
+            raise HTTPException(413, "Frame image exceeds maximum 3 MB limit.")
+        chunks.extend(chunk)
+    body = bytes(chunks)
     if not body:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Empty camera frame payload.")
-    if len(body) > _MAX_PHONE_FRAME_BYTES:
-        raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail="Frame image exceeds maximum 3 MB limit.",
-        )
 
     try:
         return await asyncio.to_thread(phone_runner.ingest_browser_frame, body)

@@ -21,7 +21,7 @@ from app.services.video_processor import (
 )
 
 
-_TIME_12H_RE = re.compile(r"^(1[0-2]|[1-9]):[0-5]\d (AM|PM)$")
+_TIME_12H_RE = re.compile(r"^(1[0-2]|[1-9]):[0-5]\d:[0-5]\d (AM|PM)$")
 
 
 class _MockWebcamCapture:
@@ -190,7 +190,8 @@ def test_webcam_permissions_and_stream_access(
     assert client.post("/api/live/stop", headers=user_headers).status_code == 403
 
     user_token = user_headers["Authorization"].split(" ", 1)[1]
-    assert client.get(f"/api/live/stream?preview=1&token={user_token}").status_code == 403
+    assert client.get(f"/api/live/stream?preview=1&token={user_token}").status_code == 401
+    assert client.get("/api/live/stream?preview=1", headers=user_headers).status_code == 403
     assert client.get("/api/live/status", headers=user_headers).status_code == 200
 
 
