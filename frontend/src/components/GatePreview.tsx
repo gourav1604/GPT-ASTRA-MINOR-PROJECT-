@@ -16,10 +16,9 @@ export function DirectionTag({ direction }: { direction: Direction }) {
   return <span className={exit ? "am-tag am-exit" : "am-tag"}><Icon size={16} />{exit ? "Exit" : "Entry"}</span>;
 }
 
-// The camera is inside campus. The approaching bus shows its windscreen.
+// Both bus illustrations look in the direction of travel.
 function diagram(entering: boolean) {
   const sign = entering ? "IN" : "OUT";
-  const light = entering ? "#fff" : "#b32333";
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 480">
     <rect width="640" height="480" fill="#b0d5ec"/>
     <path fill="#396859" d="M0 120Q80 25 150 142L520 142Q591 41 640 103V480H0Z"/>
@@ -32,9 +31,9 @@ function diagram(entering: boolean) {
     <g transform="translate(209 ${entering ? 123 : 88})">
       <rect x="12" y="21" width="198" height="196" rx="16" fill="#112237"/>
       <rect width="222" height="196" rx="14" fill="#ffc53b"/>
-      <rect x="10" y="12" width="202" height="${entering ? 107 : 76}" rx="9" fill="#1b2c3f"/>
+      <rect x="10" y="12" width="202" height="76" rx="9" fill="#1b2c3f"/>
       <text x="111" y="48" fill="white" text-anchor="middle" font-family="sans-serif" font-size="24" font-weight="bold">SISTec</text>
-      <g fill="${light}"><circle cx="27" cy="163" r="13"/><circle cx="195" cy="163" r="13"/></g>
+      <g fill="#b32333"><circle cx="27" cy="163" r="13"/><circle cx="195" cy="163" r="13"/></g>
       <path stroke="#153048" stroke-width="6" d="M65 158h92M65 169h92"/>
     </g>
   </svg>`;
@@ -43,6 +42,7 @@ function diagram(entering: boolean) {
 
 type View = {
   sign?: "IN" | "OUT";
+  approaching?: boolean;
   title: string;
   detail: string;
   src: string;
@@ -51,9 +51,9 @@ type View = {
 
 const scenes: View[] = [
   {
-    sign: "IN", title: "Campus entry", detail: "Front view · Moving towards the camera",
+    sign: "IN", title: "Campus entry", detail: "Rear view · Entering campus",
     src: __GATE_SCENES__ ? "/sistec-gate/entry.webp" : diagram(true),
-    alt: "Front of a yellow SISTec bus facing into campus through the IN gate",
+    alt: "Rear and side of a yellow SISTec bus entering campus through the IN gate",
   },
   {
     sign: "OUT", title: "Campus exit", detail: "Rear view · Moving away from the camera",
@@ -63,7 +63,7 @@ const scenes: View[] = [
 ];
 
 const originals: View[] = [
-  { sign: "IN", title: "Entry gate", detail: "Into campus", src: "/sistec-gate/in.jpg",
+  { sign: "IN", approaching: true, title: "Entry gate", detail: "Into campus", src: "/sistec-gate/in.jpg",
     alt: "Blue IN signs on both pillars of the tree-lined entrance" },
   { sign: "OUT", title: "Exit gate", detail: "Out of campus", src: "/sistec-gate/out.jpg",
     alt: "Blue OUT signs beside the yellow guard room" },
@@ -71,9 +71,9 @@ const originals: View[] = [
     alt: "Side view of the white metal gate and red pillars" },
 ];
 
-function GateBadge({ sign }: Pick<View, "sign">) {
+function GateBadge({ sign, approaching }: Pick<View, "sign" | "approaching">) {
   if (!sign) return null;
-  const Icon = sign === "IN" ? ArrowDown : ArrowUp;
+  const Icon = approaching ? ArrowDown : ArrowUp;
   return <span className="gate-badge" data-sign={sign}><Icon aria-hidden size={16} strokeWidth={2.6} />{sign}</span>;
 }
 
@@ -101,7 +101,7 @@ function GateDialog({ views, initial, label, close }: {
         if (e.key === "ArrowLeft") move(-1);
       }}>
       <div className="am-bar">
-        <div className="group" aria-live="polite"><GateBadge sign={current.sign} /><h2>{current.title}</h2></div>
+        <div className="group" aria-live="polite"><GateBadge sign={current.sign} approaching={current.approaching} /><h2>{current.title}</h2></div>
         <button className="am-btn" onClick={close} aria-label="Close gallery"><X size={18} /></button>
       </div>
       <img src={current.src} alt={current.alt} />
@@ -131,7 +131,7 @@ export function GatePreview({ compact, example, expand }: {
       {!compact && <div className="gate-toolbar">
         <div>
           <h2>SISTec main gate</h2>
-          <p>View from inside campus</p>
+          <p>{photos ? "View from inside campus" : "IN from outside · OUT from inside campus"}</p>
         </div>
         <div className="group">
           {__GATE_PHOTOS__ && <div className="switches" role="group" aria-label="Preview type">
@@ -145,7 +145,7 @@ export function GatePreview({ compact, example, expand }: {
         {views.map((view, i) => (
           <button key={view.src} className="gate-frame" aria-label={`Enlarge ${view.title.toLowerCase()}`} onClick={() => setOpened(i)}>
             <img src={view.src} alt={view.alt} />
-            <GateBadge sign={view.sign} />
+            <GateBadge sign={view.sign} approaching={view.approaching} />
             <span className="gate-enlarge"><Expand size={16} /></span>
             <span className="gate-caption">
               <strong>{view.title}</strong>

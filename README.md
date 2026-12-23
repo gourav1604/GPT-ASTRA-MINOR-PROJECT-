@@ -18,7 +18,7 @@ The first run needs internet for Python and frontend dependencies and any missin
 
 ## Present the demo
 
-**Live Monitor → Gate preview** shows the SISTec main gate from inside campus. A bus entering through **IN** faces the camera. A bus leaving through **OUT** shows its rear. The local **Bus preview** uses simulated scenes based on campus photos. **Gate photos** shows the original entrance, exit and side views. Select an image to enlarge it, use the arrow keys to browse and press Escape to close. The preview never changes camera calibration or creates register entries. The demo dashboard also lets you switch from the preview to the latest saved snapshot when available.
+**Live Monitor → Gate preview** shows the rear of each bus. The **IN** view looks from outside the gate into campus as the bus enters. The **OUT** view looks from inside campus as the bus leaves. The local **Bus preview** uses simulated scenes based on campus photos. **Gate photos** shows the original entrance, exit and side views. Select an image to enlarge it, use the arrow keys to browse and press Escape to close. The preview never changes camera calibration or creates register entries. The demo dashboard also lets you switch from the preview to the latest saved snapshot when available.
 
 **Live Monitor → Demo video → Start demo** runs the included recording when available. If a video was already selected, use **Start detection**. The monitor shows detected buses, the crossing line, current progress, the most recent event and its snapshot. Pause and resume keep the same session. Restart creates a new run and adds its crossings to the demo register.
 
@@ -27,7 +27,7 @@ The public repository contains code only. Use **Camera Setup → Demo video → 
 | Local file | Purpose |
 | --- | --- |
 | `backend/demo/sistec-campus.mp4` | Enables the calibrated SISTec recording |
-| `frontend/public/sistec-gate/entry.webp`, `exit.webp` | Simulated front view at IN and rear view at OUT |
+| `frontend/public/sistec-gate/entry.webp`, `exit.webp` | Simulated rear views of buses entering and leaving campus |
 | `frontend/public/sistec-gate/in.jpg`, `out.jpg`, `side.jpg` | Three original gate photos |
 
 Without the two simulated scenes, the preview uses direction diagrams. The photo tab appears only when all three originals are available. The frontend build includes local media from `frontend/public`. Keep builds containing these images on the guard-room computer.
