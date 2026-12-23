@@ -160,7 +160,7 @@ function DetectionPanel({ source, cameras, admin, refresh, offline }: {
   const selected = video.source_type === source;
   const running = status.running;
   const paused = status.status === "PAUSED";
-  const transition = ["STARTING", "STOPPING"].includes(status.status);
+  const transition = ["STARTING", "STOPPING", "FINALIZING"].includes(status.status);
   const hasVideo = selected && !!video.source_label;
   const canStream = !offline && (!mobile || phone.connected);
   const base = apiBase[source];
@@ -266,7 +266,8 @@ function DetectionPanel({ source, cameras, admin, refresh, offline }: {
     (!mobile || (browser ? phone.connected : !!phone.masked_stream_url));
   const previewImage = preview ? stream : (recorded && video.processed_frames === 0 && !running ? still : null);
   const image = stream || still;
-  const statusText = offline ? "Offline" : paused ? "Paused" : transition ? (status.status === "STOPPING" ? "Stopping" : "Starting")
+  const statusText = offline ? "Offline" : paused ? "Paused"
+    : status.status === "FINALIZING" ? "Finishing detection" : transition ? (status.status === "STOPPING" ? "Stopping" : "Starting")
     : running ? (mobile && !phone.connected ? "Reconnecting" : "Detecting")
     : status.status === "COMPLETED" ? "Completed" : browser && phone.connected ? "Connected · Preview only" : "Stopped";
   const upload = recorded && admin && !running && !hasVideo;
@@ -351,6 +352,7 @@ function DetectionPanel({ source, cameras, admin, refresh, offline }: {
       <div className="am-details">
         <span>{recorded || rtsp ? hasVideo ? video.source_label : sourceNames[source] : sourceNames[source]}</span>
         {mobile && <span>{phone.connected ? "Connected" : "Not connected"}</span>}
+        {recorded && !!video.source_fps && <span>{video.source_fps.toFixed(1)} source FPS</span>}
         <span>{status.fps.toFixed(1)} {recorded ? "detection FPS" : "FPS"}</span>
         <span>{status.active_tracks.length} tracked</span>
         <span>{status.suppressed_duplicates} duplicates blocked</span>

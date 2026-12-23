@@ -30,6 +30,10 @@ The public repository contains code only. Use **Camera Setup → Demo video → 
 
 **Load SISTec demo** restores the preset line for the supplied recording. Its camera looks outward from inside campus. The line runs from (20%, 40%) to (60%, 40%) with the inside point at (40%, 75%). A physical gate is optional. With the supplied recording and preset, the tested sequence was Entry, Entry, Exit, Entry. A bus already across the line on the first frame has no observed crossing. These results come from detection and tracking.
 
+Both built-in and uploaded videos play at recording speed. The preview follows frame timestamps and displays up to 30 FPS. A background worker analyzes the recording in order, keeping the configured sampling rate or sampling more often on low-FPS clips. Source FPS describes the file. Detection FPS describes the number of tracked samples per second of footage. Interpolated boxes are for display only. Crossings and snapshots use the original analyzed frames.
+
+The model starts warming up when the server starts. Starting immediately can take a few seconds. On a busy computer the preview can run ahead of analysis. Leave **Finishing detection** running until **Completed** to include the last crossings. Stop cancels pending analysis.
+
 Set **Recording start** and save the setup to reproduce an original recording time. Blank uses playback start. Pausing or running slowly does not change the timestamps, which use the video offset. Use the register date filter for historical recordings.
 
 ## Use a phone

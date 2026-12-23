@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-import math
+import logging
 import os
 import secrets
 import socket
@@ -26,6 +26,9 @@ from app.services.detector import ModelWeightsMissingError, YOLO11BusDetector
 from app.services.event_engine import CrossingEventEngine
 from app.services.geometry import VirtualLineConfig
 from app.services.phone_ssl import get_lan_ipv4_addresses, phone_https_server
+from app.services.recorded import (
+    PlaybackClock, RecordedAnalysis, media_times, open_recording, preview_tracks, read_frame, resize_max_width,
+)
 from app.services.tracker import BusTracker
 from app.services.time_utils import now_in_configured_tz
 
@@ -261,13 +264,35 @@ def open_verified_webcam(camera_index: int):
     return cap
 
 
-def resize_max_width(frame: np.ndarray, max_width: int) -> np.ndarray:
-    """Resize BGR frame preserving aspect ratio when width exceeds max_width."""
-    if max_width <= 0 or frame.shape[1] <= max_width:
-        return frame
-    scale = max_width / float(frame.shape[1])
-    new_h = max(1, int(round(frame.shape[0] * scale)))
-    return cv2.resize(frame, (max_width, new_h), interpolation=cv2.INTER_AREA)
+_model_lock = threading.Lock()
+_recorded_model = None
+
+
+def recorded_detector(conf_threshold: float | None = None) -> YOLO11BusDetector:
+    """Only the single recording runner reuses the model. Tracking stays session-local."""
+    global _recorded_model
+    with _model_lock:
+        path = settings.yolo_weights_path
+        stamp = path.stat().st_mtime_ns if path.is_file() else None
+        if conf_threshold is None:
+            conf_threshold = settings.DETECTION_CONF_THRESHOLD
+        key = (path, stamp, conf_threshold, YOLO11BusDetector)
+        if _recorded_model is None or _recorded_model[0] != key:
+            detector = YOLO11BusDetector(weights_path=path, conf_threshold=conf_threshold)
+            detector.detect(np.zeros((360, 640, 3), dtype=np.uint8))
+            _recorded_model = key, detector
+        return _recorded_model[1]
+
+
+def preload_recorded_detector() -> None:
+    def warm():
+        try:
+            recorded_detector()
+            from ultralytics.trackers import byte_tracker  # noqa: F401 - preload dependencies only
+        except Exception:
+            logging.getLogger(__name__).warning("Recording warm-up failed, retrying on start.", exc_info=True)
+
+    threading.Thread(target=warm, daemon=True, name="recorded-preload").start()
 
 
 def _build_pipeline_components(
@@ -280,7 +305,7 @@ def _build_pipeline_components(
 ) -> tuple[YOLO11BusDetector, BusTracker, CrossingEventEngine, Session]:
     db = session_factory()
     try:
-        detector = YOLO11BusDetector(
+        detector = recorded_detector(conf_threshold) if source_type == "RECORDED_VIDEO" else YOLO11BusDetector(
             weights_path=settings.yolo_weights_path,
             conf_threshold=conf_threshold,
         )
@@ -380,7 +405,7 @@ def _open_video_capture(source_path: str, is_rtsp: bool = False) -> cv2.VideoCap
             )
         except Exception:
             return cv2.VideoCapture(source_path)
-    return cv2.VideoCapture(source_path)
+    return open_recording(source_path)
 
 
 def test_rtsp_connection(rtsp_url: str) -> tuple[bool, str]:
@@ -608,6 +633,8 @@ class SingleCameraRunner:
 
     def pause(self, paused: bool) -> Dict[str, Any]:
         with self._lock:
+            if self._status == "FINALIZING":
+                raise ValueError("Video ended. Finishing detection.")
             if not self._running or self._source_type != "RECORDED_VIDEO" or self._cancel_ev.is_set():
                 raise ValueError("Start a recorded video first.")
             if paused:
@@ -616,6 +643,85 @@ class SingleCameraRunner:
                 self._pause_ev.clear()
             self._status = "PAUSED" if paused else "RUNNING"
         return self.get_status()
+
+    def _play_recording(self, cap, analysis: RecordedAnalysis, engine: CrossingEventEngine,
+                        db: Session, line_cfg: VirtualLineConfig) -> int:
+        flash_until = 0.0
+        flash_dir = None
+        count = 0
+        last_sample_pts = None
+
+        def apply_samples(index: int):
+            nonlocal flash_dir, flash_until, last_sample_pts
+            for sample in analysis.due(index):
+                if self._cancel_ev.is_set():
+                    return
+                fh, fw = sample.frame.shape[:2]
+                events = engine.process_frame_tracks(
+                    frame_width=fw, frame_height=fh, tracked_objects=sample.tracks,
+                    video_time_sec=sample.pts, db=db, frame_bgr=sample.frame,
+                    snapshots_dir=settings.snapshots_path,
+                )
+                with self._lock:
+                    if last_sample_pts is not None:
+                        self._fps = _update_ema_fps(self._fps, sample.pts - last_sample_pts)
+                    last_sample_pts = sample.pts
+                    self._suppressed_duplicates = engine.suppressed_duplicates_total
+                    if events:
+                        flash_dir = events[-1].event_type
+                        flash_until = time.perf_counter() + 1.5
+                        self._event_seq += len(events)
+                        self._last_event_type = flash_dir
+                        self._last_event_text = engine.last_event_text
+
+        with analysis:
+            analysis.prime(self._cancel_ev)
+            next_preview = 0.0
+            for index, pts in enumerate(media_times(cap, analysis.fps)):
+                if self._cancel_ev.is_set():
+                    break
+                count = index + 1
+                # Limit only the JPEG stream for high frame rate uploads.
+                if pts + 1e-6 < next_preview and count != self._total_frames:
+                    continue
+                frame = read_frame(cap, analysis.width)
+                if index == 0:
+                    clock = PlaybackClock(self._cancel_ev, self._pause_ev)
+                if not clock.wait(pts):
+                    break
+                apply_samples(index)
+                tracks = preview_tracks(analysis.before, analysis.after, pts)
+                flash = flash_dir if time.perf_counter() < flash_until else None
+                annotated = _render_frame(frame, tracks, line_cfg, flash_direction=flash)
+                ok, buf = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 82])
+                if not ok:
+                    raise ValueError("Cannot encode recording preview.")
+                fh, fw = frame.shape[:2]
+                with self._frame_ready:
+                    self._frame_jpeg = buf.tobytes()
+                    self._frame_seq += 1
+                    self._processed_frames = count
+                    if self._total_frames:
+                        self._progress_pct = min(99.0, 100 * count / self._total_frames)
+                    self._active_tracks = _tracks_to_payload(tracks, fw, fh)
+                    self._frame_ready.notify_all()
+                next_preview = (int((pts + 1e-6) * 30) + 1) / 30
+
+            if not self._cancel_ev.is_set():
+                if not count:
+                    raise ValueError("Video source yielded zero readable frames.")
+                with self._lock:
+                    self._status = "FINALIZING"
+                # Let slow CPUs finish every sample, including a last-frame crossing.
+                while analysis.pending() and not self._cancel_ev.is_set():
+                    apply_samples(count - 1)
+                    if analysis.after is not None:
+                        raise ValueError("Recording decoders returned different frame counts.")
+                    if analysis.pending():
+                        self._cancel_ev.wait(.01)
+                if not self._cancel_ev.is_set() and analysis.job.result() != count:
+                    raise ValueError("Recording decoders returned different frame counts.")
+        return count
 
     def _run_loop(self, cfg: CameraConfig, session_factory: sessionmaker[Session]) -> None:
         line_cfg = VirtualLineConfig(
@@ -665,8 +771,6 @@ class SingleCameraRunner:
                     self._total_frames = total_frames
 
                 frame_stride = max(1, settings.FRAME_STRIDE)
-                recorded = cfg.source_type == "RECORDED_VIDEO"
-                preview_stride = max(1, math.ceil(fps / 30))
                 max_width = max(160, int(settings.LIVE_MAX_WIDTH))
                 frame_idx = 0
                 last_render = 0.0
@@ -675,34 +779,28 @@ class SingleCameraRunner:
                 flash_until = 0.0
                 flash_dir: Optional[str] = None
 
-                playback_start = last_tick
+                if cfg.source_type == "RECORDED_VIDEO":
+                    analysis = RecordedAnalysis(source_path, fps, max_width, frame_stride, detector, tracker)
+                    frame_idx = self._play_recording(cap, analysis, engine, db, line_cfg)
+                    ema_fps = self._fps
+
                 retries = 0
                 tracked = []
-                while not self._cancel_ev.is_set():
-                    if self._pause_ev.is_set():
-                        paused_at = time.perf_counter()
-                        while self._pause_ev.is_set() and not self._cancel_ev.wait(.04):
-                            pass
-                        playback_start += time.perf_counter() - paused_at
-                        continue
+                while cfg.source_type == "RTSP" and not self._cancel_ev.is_set():
                     ok, frame = cap.read()
                     if not ok or frame is None:
-                        if cfg.source_type == "RTSP":
-                            if retries >= 5:
-                                raise ConnectionError("RTSP disconnected after five retries. Check camera and restart.")
-                            retries += 1
-                            with self._lock:
-                                self._status = "RECONNECTING"
-                                self._error_message = f"RTSP disconnected. Retrying ({retries}/5)."
-                                self._active_tracks = []
-                            cap.release()
-                            if self._cancel_ev.wait(min(4, retries)):
-                                break
-                            cap = _open_video_capture(source_path, is_rtsp=True)
-                            continue
-                        if frame_idx == 0:
-                            raise ValueError("Video source yielded zero readable frames.")
-                        break
+                        if retries >= 5:
+                            raise ConnectionError("RTSP disconnected after five retries. Check camera and restart.")
+                        retries += 1
+                        with self._lock:
+                            self._status = "RECONNECTING"
+                            self._error_message = f"RTSP disconnected. Retrying ({retries}/5)."
+                            self._active_tracks = []
+                        cap.release()
+                        if self._cancel_ev.wait(min(4, retries)):
+                            break
+                        cap = _open_video_capture(source_path, is_rtsp=True)
+                        continue
                     if retries:
                         retries = 0
                         tracker = BusTracker(track_buffer=settings.TRACK_BUFFER_FRAMES)
@@ -712,25 +810,6 @@ class SingleCameraRunner:
                             self._error_message = None
 
                     media_time = frame_idx / fps
-                    if recorded:
-                        pts = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000
-                        if np.isfinite(pts) and pts > 0:
-                            media_time = pts
-                        # Pace the preview at the recording's cadence, including frames
-                        # between tracker updates. Hold the current frame during a pause.
-                        while not self._cancel_ev.is_set():
-                            if self._pause_ev.is_set():
-                                paused_at = time.perf_counter()
-                                while self._pause_ev.is_set() and not self._cancel_ev.wait(.02):
-                                    pass
-                                playback_start += time.perf_counter() - paused_at
-                            wait = playback_start + media_time - time.perf_counter()
-                            if wait <= 0:
-                                break
-                            self._cancel_ev.wait(min(wait, .02))
-                        if self._cancel_ev.is_set():
-                            break
-
                     sampled = frame_idx % frame_stride == 0
                     new_events = []
                     if sampled:
@@ -751,15 +830,8 @@ class SingleCameraRunner:
                             flash_dir = new_events[-1].event_type
                             flash_until = now_tick + 1.5
 
-                        if recorded and frame_idx == 0:
-                            playback_start = now_tick
-
                     now_tick = time.perf_counter()
-                    render_due = (frame_idx % preview_stride == 0 if recorded
-                                  else sampled and now_tick - last_render >= .08)
-                    if frame_idx == 0 or render_due or new_events:
-                        if not sampled:
-                            work_frame = resize_max_width(frame, max_width)
+                    if frame_idx == 0 or (sampled and now_tick - last_render >= .08) or new_events:
                         fh, fw = work_frame.shape[:2]
                         active_flash = flash_dir if now_tick <= flash_until else None
                         annotated = _render_frame(work_frame, tracked, line_cfg, flash_direction=active_flash)

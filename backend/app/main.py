@@ -15,7 +15,7 @@ from app.routers import auth, backups, cameras, events, live, phone, preferences
 from app.services.preferences import clean_snapshots
 from app.seed import get_seed_accounts
 from app.services.phone_ssl import phone_https_server
-from app.services.video_processor import camera_runner, live_runner, phone_runner
+from app.services.video_processor import camera_runner, live_runner, phone_runner, preload_recorded_detector
 
 
 async def _cleanup_loop():
@@ -43,6 +43,8 @@ async def lifespan(_app: FastAPI):
     cleanup = asyncio.create_task(_cleanup_loop())
     # Warm bcrypt seed accounts from .env
     get_seed_accounts()
+    if settings.APP_ENV != "test" and settings.yolo_weights_path.is_file():
+        preload_recorded_detector()
     if settings.APP_ENV != "test" and settings.PHONE_HTTPS_ENABLED:
         phone_https_server.start(handset, settings.certs_path, settings.PHONE_HTTPS_PORT)
     try:
