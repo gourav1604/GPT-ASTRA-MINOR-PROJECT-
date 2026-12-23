@@ -12,6 +12,7 @@ htmlcov/
 # Runtime SQLite database, uploads, and weights
 backend/demo/*
 frontend/public/sistec-*.webp
+frontend/public/sistec-gate/
 backend/data/*.db-journal
 backend/data/*.db
 backend/data/*.db-shm

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import {
-  ArrowDownLeft, ArrowUpRight, Film, Image as ImageIcon, Laptop, Maximize, Minimize, Pause,
+  Film, Image as ImageIcon, Laptop, Maximize, Minimize, Pause,
   Play, RotateCcw, SlidersHorizontal, Smartphone, Square, Video, Volume2, VolumeX, X,
 } from "lucide-react";
 import { apiRequest } from "../api/client";
@@ -10,7 +10,7 @@ import {
   activeSource, message, selectCamera, selectDemo, sourceFromView, sourceNames, statusFor,
   useCameraStatus, useFrame, viewNames, type CameraSettings, type Source, type Sources,
 } from "../components/camera";
-import { DirectionTag, GatePreview, referencePhoto, type Direction } from "../components/GatePreview";
+import { DirectionTag, GatePreview, type Direction } from "../components/GatePreview";
 import { PhonePairing } from "../components/PhonePairing";
 import { ErrorState, LoadingState } from "../components/StateViews";
 import { VirtualLineCanvas } from "../components/VirtualLineCanvas";
@@ -91,34 +91,10 @@ function Expand({ container }: { container: RefObject<HTMLDivElement> }) {
 
 function ReferencePanel() {
   const [params] = useSearchParams();
-  const [direction, setDirection] = useState<Direction>(params.get("example") === "ENTRY" ? "ENTRY" : "EXIT");
-  const [open, setOpen] = useState(false);
   const container = useRef<HTMLDivElement>(null);
   return (
-    <div className="am-player" ref={container}>
-      <GatePreview direction={direction} />
-      <div className="am-bar am-examples">
-        <div className="am-wrap" role="group" aria-label="Choose reference image">
-          {(["ENTRY", "EXIT"] as const).map((d) => (
-            <button className={d === "ENTRY" ? "am-shot" : "am-shot am-exit"} key={d}
-              aria-pressed={direction === d} onClick={() => setDirection(d)}>
-              <img src={referencePhoto(d)} alt="" />
-              <span>
-                <strong>{d === "ENTRY" ? <><ArrowUpRight size={15} />Entry</> : <><ArrowDownLeft size={15} />Exit</>}</strong>
-                {d === "ENTRY" ? "Into campus" : "Out of campus"}
-              </span>
-            </button>
-          ))}
-        </div>
-        <div className="am-wrap">
-          <button className="am-btn" onClick={() => setOpen(true)}><ImageIcon size={16} />View image</button>
-          <Expand container={container} />
-        </div>
-      </div>
-      {open && <SnapshotDialog snap={{
-        url: referencePhoto(direction), title: direction === "ENTRY" ? "Campus entry" : "Campus exit",
-        detail: "SISTec reference image · No event recorded",
-      }} close={() => setOpen(false)} />}
+    <div className="am-player gate-player" ref={container}>
+      <GatePreview example={params.get("example")} expand={<Expand container={container} />} />
     </div>
   );
 }
@@ -411,7 +387,11 @@ export function LiveMonitorPage() {
               </button>;
             })}
           </div>
-          {admin && <Link className="am-btn" to={setupPath}><SlidersHorizontal size={15} />Virtual line</Link>}
+          {selected === "GATE" && !active ? (
+            <button className="am-btn am-key gate-demo" onClick={() => switchView("RECORDED_VIDEO")}>
+              <Play size={15} /> Open demo video
+            </button>
+          ) : admin && selected !== "GATE" && <Link className="am-btn" to={setupPath}><SlidersHorizontal size={15} />Virtual line</Link>}
         </div>
         {selected === "GATE" ? <ReferencePanel />
           : active && active !== selected ? <div className="am-stage"><div className="am-empty">

@@ -1,11 +1,11 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { ArrowDownLeft, ArrowRight, ArrowRightLeft, ArrowUpRight, Bus, ChevronRight } from "lucide-react";
+import { ArrowDownLeft, ArrowRight, ArrowRightLeft, ArrowUpRight, Bus, ChevronRight, Film, Images } from "lucide-react";
 import { useWorkspace } from "../context/WorkspaceContext";
 import type { BusEventItem, EventSummary } from "../api/types";
 import { useResource } from "../api/useResource";
 import { ActivityChart } from "../components/ActivityChart";
-import { GatePreview, referencePhoto } from "../components/GatePreview";
+import { GatePreview } from "../components/GatePreview";
 import { Direction, EventDetails, Snapshot } from "../components/Records";
 import { ErrorState, LoadingState } from "../components/StateViews";
 
@@ -14,6 +14,7 @@ export function DashboardPage() {
   const summary = useResource<EventSummary>(`/api/events/summary?source=${source}`, 4000);
   const recent = useResource<BusEventItem[]>(`/api/events?source=${source}&limit=2`, 4000);
   const [selected, setSelected] = useState<BusEventItem>();
+  const [showLatest, setShowLatest] = useState(false);
   const reload = () => { summary.reload(); recent.reload(); };
   const data = summary.data;
   const error = summary.error || recent.error;
@@ -27,6 +28,7 @@ export function DashboardPage() {
     { label: "Total crossings", value: data.total_today, Icon: ArrowRightLeft, tip: "All crossings today" },
   ];
   const latest = recent.data.find(event => event.snapshot_url);
+  const showSnapshot = latest && (source !== "demo" || showLatest);
   const showExamples = source === "demo" && recent.data.length === 0;
 
   return (
@@ -41,38 +43,43 @@ export function DashboardPage() {
       </div>
       <div className="pair">
         <section className="plate camera">
-          <div className="row head">
-            <h2>Campus entrance</h2><Link to="/live" className="link">Live Monitor <ArrowUpRight /></Link>
+          <div className="row head gate-head">
+            {source === "demo" && latest ? (
+              <div className="switches" role="group" aria-label="Dashboard image">
+                <button className="choice" aria-pressed={!showLatest} onClick={() => setShowLatest(false)}>Gate preview</button>
+                <button className="choice" aria-pressed={showLatest} onClick={() => setShowLatest(true)}>Latest snapshot</button>
+              </div>
+            ) : <h2>{showSnapshot ? "Latest snapshot" : "Main gate preview"}</h2>}
+            <Link to="/live" className="link">Live Monitor <ArrowUpRight /></Link>
           </div>
-          {latest ? (
+          {showSnapshot && latest ? (
             <button className="dashboard-shot" type="button" aria-label="View latest snapshot" onClick={() => setSelected(latest)}>
               <Snapshot event={latest} key={latest.id} />
               <span className="snapshot-label">
                 <Direction value={latest.event_type} /><time>{latest.date !== data.date && latest.date + " · "}{latest.time}</time>
               </span>
             </button>
-          ) : <Link to="/live" aria-label="View gate preview"><GatePreview /></Link>}
+          ) : <GatePreview compact />}
         </section>
         <section className="plate recent">
           <div className="row head">
             {showExamples ? <>
-              <h2>Direction examples</h2>
-              <Link to="/live?view=video" className="link">Open demo video <ArrowRight /></Link>
+              <h2>Explore the demo</h2>
             </> : <>
               <h2>Recent crossings</h2><Link to="/register" className="link">Register <ArrowRight /></Link>
             </>}
           </div>
           {showExamples ? <div className="logs">
-            {(["ENTRY", "EXIT"] as const).map(direction => (
-              <Link className="log shot-tile" key={direction} to={`/live?example=${direction}`}>
-                <img className="shot-img" alt="" src={referencePhoto(direction)} />
-                <span className="shot-meta">
-                  <Direction value={direction} />
-                  <span>{direction === "ENTRY" ? "Into campus" : "Out of campus"}</span>
-                </span>
-                <ChevronRight className="chev" />
-              </Link>
-            ))}
+            <Link className="log gate-action" to="/live?view=video">
+              <span className="tile-icon"><Film /></span>
+              <span><strong>Demo video</strong>Detect buses and save crossings</span>
+              <ChevronRight className="chev" />
+            </Link>
+            <Link className="log gate-action" to="/live">
+              <span className="tile-icon"><Images /></span>
+              <span><strong>SISTec main gate</strong>Compare the IN and OUT gates</span>
+              <ChevronRight className="chev" />
+            </Link>
           </div> : recent.data.length ? <div className="logs">
             {recent.data.map(event => (
               <button className="log shot-tile" type="button" key={event.id} onClick={() => setSelected(event)}>

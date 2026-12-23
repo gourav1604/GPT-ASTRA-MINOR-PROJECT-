@@ -1,36 +1,14 @@
-import { ArrowDownLeft, ArrowUpRight, Video } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  ArrowDown, ArrowDownLeft, ArrowUp, ArrowUpRight, BusFront, ChevronLeft, ChevronRight,
+  Expand, Images, Info, X,
+} from "lucide-react";
 import "./monitor.css";
+import "./gate.css";
 
 export type Direction = "ENTRY" | "EXIT";
-
+declare const __GATE_SCENES__: boolean;
 declare const __GATE_PHOTOS__: boolean;
-
-// The public checkout has no campus media. Provide a direction diagram offline.
-function directionDiagram(direction: Direction) {
-  const entering = direction === "ENTRY";
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360">
-    <rect width="640" height="360" fill="#254257"/>
-    <path fill="#366252" d="M0 135 Q80 72 148 155 L535 151 Q590 88 640 113V360H0Z"/>
-    <path fill="#414b5c" stroke="#bec5c8" stroke-width="6" d="M110 152L-60 366H700L530 152Z"/>
-    <path d="M0 300H640" stroke="#ffce51" stroke-width="4" stroke-dasharray="24 12"/>
-    <g transform="translate(${entering ? 206 : 182} 82)">
-      <rect width="197" height="190" x="16" y="12" rx="16" fill="#0e1d2d"/>
-      <rect width="228" height="180" rx="14" fill="#ffc53b"/>
-      <rect x="10" y="12" width="208" height="${entering ? 75 : 100}" rx="9" fill="#1b2c3f"/>
-      <text x="114" y="45" fill="white" text-anchor="middle" font-family="sans-serif" font-size="20" font-weight="bold">SISTec</text>
-      <g fill="${entering ? "#c03944" : "white"}"><circle cx="27" cy="147" r="12"/><circle cx="201" cy="147" r="12"/></g>
-      <path stroke="#153048" stroke-width="6" d="M60 145h108M60 155h108"/>
-    </g>
-    <path d="M0 38V-38M-24 -14L0 -38L24 -14" transform="translate(512 175) rotate(${entering ? 0 : 180})"
-      stroke="${entering ? "#4dffae" : "#ff8891"}" stroke-width="10" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
-  </svg>`;
-  return "data:image/svg+xml," + encodeURIComponent(svg);
-}
-
-export function referencePhoto(direction: Direction) {
-  if (!__GATE_PHOTOS__) return directionDiagram(direction);
-  return direction === "ENTRY" ? "/sistec-entry.webp" : "/sistec-exit.webp";
-}
 
 export function DirectionTag({ direction }: { direction: Direction }) {
   const exit = direction === "EXIT";
@@ -38,20 +16,149 @@ export function DirectionTag({ direction }: { direction: Direction }) {
   return <span className={exit ? "am-tag am-exit" : "am-tag"}><Icon size={16} />{exit ? "Exit" : "Entry"}</span>;
 }
 
-/** Static, outside-facing reference. This component never creates a crossing. */
-export function GatePreview({ direction = "ENTRY" }: { direction?: Direction }) {
-  const exit = direction === "EXIT";
+// The camera is inside campus. The approaching bus shows its windscreen.
+function diagram(entering: boolean) {
+  const sign = entering ? "IN" : "OUT";
+  const light = entering ? "#fff" : "#b32333";
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 480">
+    <rect width="640" height="480" fill="#b0d5ec"/>
+    <path fill="#396859" d="M0 120Q80 25 150 142L520 142Q591 41 640 103V480H0Z"/>
+    <path fill="#535e6b" stroke="#ccd4da" stroke-width="6" d="M182 193L0 435V480H640V435L458 193Z"/>
+    ${[126, 454].map(x => `<g transform="translate(${x} 120)">
+      <rect width="60" height="185" rx="4" fill="#7a4840"/>
+      <rect x="5" y="10" width="50" height="38" rx="2" fill="#1f549d"/>
+      <text x="30" y="35" text-anchor="middle" fill="white" font-family="sans-serif" font-weight="bold" font-size="19">${sign}</text>
+    </g>`).join("")}
+    <g transform="translate(209 ${entering ? 123 : 88})">
+      <rect x="12" y="21" width="198" height="196" rx="16" fill="#112237"/>
+      <rect width="222" height="196" rx="14" fill="#ffc53b"/>
+      <rect x="10" y="12" width="202" height="${entering ? 107 : 76}" rx="9" fill="#1b2c3f"/>
+      <text x="111" y="48" fill="white" text-anchor="middle" font-family="sans-serif" font-size="24" font-weight="bold">SISTec</text>
+      <g fill="${light}"><circle cx="27" cy="163" r="13"/><circle cx="195" cy="163" r="13"/></g>
+      <path stroke="#153048" stroke-width="6" d="M65 158h92M65 169h92"/>
+    </g>
+  </svg>`;
+  return "data:image/svg+xml," + encodeURIComponent(svg);
+}
+
+type View = {
+  sign?: "IN" | "OUT";
+  title: string;
+  detail: string;
+  src: string;
+  alt: string;
+};
+
+const scenes: View[] = [
+  {
+    sign: "IN", title: "Campus entry", detail: "Front view · Moving towards the camera",
+    src: __GATE_SCENES__ ? "/sistec-gate/entry.webp" : diagram(true),
+    alt: "Front of a yellow SISTec bus facing into campus through the IN gate",
+  },
+  {
+    sign: "OUT", title: "Campus exit", detail: "Rear view · Moving away from the camera",
+    src: __GATE_SCENES__ ? "/sistec-gate/exit.webp" : diagram(false),
+    alt: "Rear of a yellow SISTec bus leaving campus through the OUT gate",
+  },
+];
+
+const originals: View[] = [
+  { sign: "IN", title: "Entry gate", detail: "Into campus", src: "/sistec-gate/in.jpg",
+    alt: "Blue IN signs on both pillars of the tree-lined entrance" },
+  { sign: "OUT", title: "Exit gate", detail: "Out of campus", src: "/sistec-gate/out.jpg",
+    alt: "Blue OUT signs beside the yellow guard room" },
+  { title: "Side view", detail: "Main gate", src: "/sistec-gate/side.jpg",
+    alt: "Side view of the white metal gate and red pillars" },
+];
+
+function GateBadge({ sign }: Pick<View, "sign">) {
+  if (!sign) return null;
+  const Icon = sign === "IN" ? ArrowDown : ArrowUp;
+  return <span className="gate-badge" data-sign={sign}><Icon aria-hidden size={16} strokeWidth={2.6} />{sign}</span>;
+}
+
+function GateDialog({ views, initial, label, close }: {
+  views: View[]; initial: number; label: string; close: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [index, setIndex] = useState(initial);
+  const current = views[index];
+  function move(step: number) {
+    setIndex(value => (value + step + views.length) % views.length);
+  }
+
+  useEffect(() => {
+    const el = dialog.current!;
+    el.showModal();
+    return () => el.close();
+  }, []);
+
   return (
-    <div className={exit ? "am-example am-exit" : "am-example"} aria-live="polite">
-      <img
-        src={referencePhoto(direction)}
-        alt={exit ? "Example of a SISTec bus leaving campus, front view" : "Example of a SISTec bus entering campus, rear view"}
-      />
-      <div className="am-example-box" aria-hidden="true"><span>BUS</span></div>
-      <div className="am-example-line" aria-hidden="true" />
-      <DirectionTag direction={direction} />
-      <span className="am-reference">Reference image</span>
-      <span className="am-view"><Video size={15} />SISTec · Outside view</span>
+    <dialog className="am-modal gate-dialog" aria-label="Main gate gallery" ref={dialog}
+      onCancel={close} onClick={e => { if (e.target === e.currentTarget) close(); }}
+      onKeyDown={e => {
+        if (e.key === "ArrowRight") move(1);
+        if (e.key === "ArrowLeft") move(-1);
+      }}>
+      <div className="am-bar">
+        <div className="group" aria-live="polite"><GateBadge sign={current.sign} /><h2>{current.title}</h2></div>
+        <button className="am-btn" onClick={close} aria-label="Close gallery"><X size={18} /></button>
+      </div>
+      <img src={current.src} alt={current.alt} />
+      <div className="am-bar">
+        <span>{label} · {current.detail}</span>
+        <div className="group">
+          <button className="am-btn" onClick={() => move(-1)} aria-label="Previous image"><ChevronLeft size={17} /></button>
+          <span>{index + 1} / {views.length}</span>
+          <button className="am-btn" onClick={() => move(1)} aria-label="Next image"><ChevronRight size={17} /></button>
+        </div>
+      </div>
+    </dialog>
+  );
+}
+
+/** Read-only illustrations and original photos. Never calls the camera or event APIs. */
+export function GatePreview({ compact, example, expand }: {
+  compact?: boolean; example?: string | null; expand?: ReactNode;
+}) {
+  const [photos, setPhotos] = useState(__GATE_PHOTOS__ && example === "photos");
+  const [opened, setOpened] = useState<number | null>(example === "ENTRY" ? 0 : example === "EXIT" ? 1 : null);
+  const views = photos ? originals : scenes;
+  const label = photos ? "Original photo" : __GATE_SCENES__ ? "Simulated view" : "Direction diagram";
+
+  return (
+    <div className={compact ? "gate compact" : "gate"}>
+      {!compact && <div className="gate-toolbar">
+        <div>
+          <h2>SISTec main gate</h2>
+          <p>View from inside campus</p>
+        </div>
+        <div className="group">
+          {__GATE_PHOTOS__ && <div className="switches" role="group" aria-label="Preview type">
+            <button className="choice" aria-pressed={!photos} onClick={() => setPhotos(false)}><BusFront /> Bus preview</button>
+            <button className="choice" aria-pressed={photos} onClick={() => setPhotos(true)}><Images /> Gate photos</button>
+          </div>}
+          {expand}
+        </div>
+      </div>}
+      <div className={photos ? "gate-grid originals" : "gate-grid"}>
+        {views.map((view, i) => (
+          <button key={view.src} className="gate-frame" aria-label={`Enlarge ${view.title.toLowerCase()}`} onClick={() => setOpened(i)}>
+            <img src={view.src} alt={view.alt} />
+            <GateBadge sign={view.sign} />
+            <span className="gate-enlarge"><Expand size={16} /></span>
+            <span className="gate-caption">
+              <strong>{view.title}</strong>
+              {!compact && <span>{view.detail}</span>}
+            </span>
+          </button>
+        ))}
+      </div>
+      {!compact && <div className="gate-note">
+        <Info size={15} />
+        {photos ? "Original campus photos" : __GATE_SCENES__ ? "Simulated bus views" : "Direction diagrams"} · No crossings are recorded here.
+      </div>}
+      {opened !== null && <GateDialog views={views} initial={opened} label={label} close={() => setOpened(null)} />}
     </div>
   );
 }
