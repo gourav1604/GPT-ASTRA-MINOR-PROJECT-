@@ -1,10 +1,10 @@
-# GateScribe AI · SISTec guard room
+# GateScribe · SISTec guard room
 
-GateScribe AI records buses that cross one virtual line at the campus entrance. Every crossing has a direction, local date, time to the second and an annotated JPEG when storage is available. The laptop runs the detector and stores the register locally. The project has no bus routes, location tracking, number plate recognition or bus identity database.
+GateScribe records buses that cross one virtual line at the campus entrance. Every crossing has a direction, local date, time to the second and an annotated JPEG when storage is available. The laptop runs the detector and stores the register locally. The project has no bus routes, location tracking, number plate recognition or bus identity database.
 
 ## Run on the guard-room laptop
 
-Use 64-bit Python 3.13, Node.js 22 with npm and OpenSSL (included in Git for Windows). Extract the project into a writable directory. Double-click **Start-GateScribe-AI.cmd** on Windows or run this command from the project root.
+Use 64-bit Python 3.13, Node.js 22 with npm and OpenSSL (included in Git for Windows). Extract the project into a writable directory. Double-click **Start-GateScribe.cmd** on Windows or run this command from the project root.
 
 ```sh
 python scripts/start.py
@@ -12,7 +12,7 @@ python scripts/start.py
 
 The first run needs internet for Python and frontend dependencies and any missing model weights. Allow time for PyTorch to install. The launcher creates a private `.env` once, sets up `backend/.venv`, verifies the YOLO11n checksum, builds the UI and starts FastAPI. Keep the terminal open. Press Ctrl+C to stop.
 
-1. Open [GateScribe AI on this laptop](http://127.0.0.1:8123).
+1. Open [GateScribe on this laptop](http://127.0.0.1:8123).
 2. Open the generated `.env` file in a text editor. Use `ADMIN_USERNAME` and `ADMIN_PASSWORD` without the quotes. Administrators configure and run the camera, correct records and manage backups.
 3. The `USER_USERNAME` and `USER_PASSWORD` account can monitor an active camera, view records and export reports. Keep passwords, keys and camera links private. An existing `.env` is preserved. Replace all example secrets before using an older configuration.
 

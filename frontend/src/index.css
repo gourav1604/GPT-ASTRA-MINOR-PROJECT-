@@ -82,7 +82,7 @@ time{white-space:nowrap;font-weight:530}
   .sidebar .mark { width:clamp(28px,3.1cqw,36px); height:auto; }
 }
 .brand{font-weight:820;letter-spacing:-.035em;font-size:19px;line-height:1.15;white-space:nowrap}
-.brand span{color:var(--key)}
+
 .tag{margin-top:3px;color:#afbed4;font-weight:450;font-size:11px;white-space:nowrap}
 .navset{display:flex;flex-direction:column;gap:5px}
 .section-label{font-size:10px;letter-spacing:.115em;text-transform:uppercase;color:#92a3bb;margin:1px 11px 6px;font-weight:650}
@@ -426,7 +426,7 @@ h2 + .muted { margin-top:4px; }
   #gatescribe-guard-ui { background:white; container-type:normal; print-color-adjust:exact; }
   .shell, .content, .report { display:block; padding:0; }
   .sidebar, .no-print, .page-head .status { display:none; }
-  .page-head::after { content:"GateScribe AI · SISTec Campus"; font-weight:700; }
+  .page-head::after { content:"GateScribe · SISTec Campus"; font-weight:700; }
   .report > * { margin-top:12pt; }
   .plate, .table-wrap { overflow:visible; box-shadow:none; }
   .plate { border-radius:0; }

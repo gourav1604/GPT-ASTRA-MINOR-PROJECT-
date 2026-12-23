@@ -214,7 +214,7 @@ def restore_events(file: UploadFile = File(...), db: Session = Depends(get_db)) 
             with ZipFile(file.file) as bundle:
                 result = _merge(db, bundle, _read_manifest(bundle), created)
         except (ValueError, BadZipFile, EOFError, CompressionError, NotImplementedError) as exc:
-            raise HTTPException(400, "Invalid GateScribe AI register archive or snapshot.") from exc
+            raise HTTPException(400, "Invalid GateScribe register archive or snapshot.") from exc
         db.commit()
         return result
     except Exception:

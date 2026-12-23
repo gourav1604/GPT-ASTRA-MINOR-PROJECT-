@@ -66,7 +66,7 @@ handset.add_api_route("/phone", phone.phone_camera_page, methods=["GET"])
 handset.add_api_route("/api/phone/frame", phone.upload_phone_frame, methods=["POST"])
 
 app = FastAPI(
-    title="GateScribe AI · Bus Entry/Exit API",
+    title="GateScribe · Bus Entry/Exit API",
     version="2.0.0",
     description="Minimal gate bus detection (YOLO11 + ByteTrack) and entry/exit time logger.",
     lifespan=lifespan,

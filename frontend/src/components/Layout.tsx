@@ -25,7 +25,7 @@ export function Wordmark() {
     <div className="wordmark">
       <img className="mark" src="/api/gatescribe.svg" alt="" />
       <div className="brand-text">
-        <div className="brand">GateScribe <span>AI</span></div>
+        <div className="brand">GateScribe</div>
         <div className="tag">SISTec Campus</div>
       </div>
     </div>
@@ -80,7 +80,7 @@ export function Layout() {
   const title = [...monitoring, ...system].find((item) => item.path === pathname)?.label || "Dashboard";
 
   useEffect(() => {
-    document.title = `${title} · GateScribe AI`;
+    document.title = `${title} · GateScribe`;
     window.scrollTo(0, 0);
     setExpanded(false);
   }, [title]);
@@ -93,7 +93,7 @@ export function Layout() {
 
   return (
     <div className="shell">
-      <aside className={`sidebar ${expanded ? "expanded" : ""}`} aria-label="GateScribe AI navigation"
+      <aside className={`sidebar ${expanded ? "expanded" : ""}`} aria-label="GateScribe navigation"
         onKeyDown={(e) => { if (e.key === "Escape") setExpanded(false); }}>
         <Wordmark />
         <nav className="navset" aria-label="Monitoring">

@@ -362,7 +362,7 @@ def _download(buf: io.StringIO, filename: str, fmt: Format):
     if fmt == "xlsx":
         workbook = Workbook()
         sheet = workbook.active
-        sheet.title = "GateScribe AI · SISTec"
+        sheet.title = "GateScribe · SISTec"
         buf.seek(0)
         for row in csv.reader(buf):
             values = [int(cell) if cell.isdecimal() and len(cell) <= 9 else cell for cell in row]
