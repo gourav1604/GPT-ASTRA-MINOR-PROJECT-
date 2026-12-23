@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>GateScribe AI</title>
+  <rect width="64" height="64" rx="15" fill="#111e33"/>
+  <path fill="#ffca3d" d="M42 6.85A27 27 0 1 0 59 32v-3H43v8h7.33A19 19 0 1 1 38.8 14.26Z"/>
+  <path fill="#ffca3d" d="M43 5h16v16l-5.3-5.3-10.1 10.1-5.4-5.4 10.1-10.1Z"/>
+  <circle cx="30" cy="33" r="10" fill="#fff"/>
+  <circle cx="30" cy="33" r="5.8" fill="#111e33"/>
+  <circle cx="32.6" cy="30.4" r="2.2" fill="#fff"/>
+</svg>

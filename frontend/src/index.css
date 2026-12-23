@@ -6,7 +6,7 @@
 :root[data-theme="dark"] { color-scheme: dark; }
 :root[data-theme="light"] { color-scheme: light; }
 
-#astra-guard-ui{
+#gatescribe-guard-ui{
   --paper:light-dark(#f3f5f9,#101621);
   --surface:light-dark(#fff,#1b2331);
   --ink:light-dark(#151f32,#f1f4fc);
@@ -75,7 +75,12 @@ time{white-space:nowrap;font-weight:530}
 .shell { display:grid; grid-template-columns:clamp(162px,17.6cqw,200px) minmax(0,1fr); min-height:100dvh; }
 .sidebar{display:flex;flex-direction:column;background:var(--rail);color:#cad3e3;padding:24px 12px 17px;gap:22px}
 .wordmark{display:flex;gap:9px;align-items:center;padding:0 7px 7px;color:#fff}
-.mark{width:33px;height:34px;color:var(--key)}
+.mark{width:36px;height:36px;flex:none}
+@container (min-width:862px) {
+  .sidebar .wordmark { padding-inline:0; gap:6px; }
+  .sidebar .brand { font-size:clamp(14px,1.63cqw,19px); }
+  .sidebar .mark { width:clamp(28px,3.1cqw,36px); height:auto; }
+}
 .brand{font-weight:820;letter-spacing:-.035em;font-size:19px;line-height:1.15;white-space:nowrap}
 .brand span{color:var(--key)}
 .tag{margin-top:3px;color:#afbed4;font-weight:450;font-size:11px;white-space:nowrap}
@@ -418,10 +423,10 @@ h2 + .muted { margin-top:4px; }
 }
 @media print {
   :root, :root[data-theme] { color-scheme:light; }
-  #astra-guard-ui { background:white; container-type:normal; print-color-adjust:exact; }
+  #gatescribe-guard-ui { background:white; container-type:normal; print-color-adjust:exact; }
   .shell, .content, .report { display:block; padding:0; }
   .sidebar, .no-print, .page-head .status { display:none; }
-  .page-head::after { content:"ASTRA AI · SISTec Campus"; font-weight:700; }
+  .page-head::after { content:"GateScribe AI · SISTec Campus"; font-weight:700; }
   .report > * { margin-top:12pt; }
   .plate, .table-wrap { overflow:visible; box-shadow:none; }
   .plate { border-radius:0; }

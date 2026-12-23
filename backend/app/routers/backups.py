@@ -86,7 +86,7 @@ class _Event(_Record):
 
 class _Archive(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    format: Literal["astra-register-v1"]
+    format: Literal["gatescribe-register-v1", "astra-register-v1"]
     events: list[_Event] = Field(max_length=_MAX_EVENTS)
 
 
@@ -99,7 +99,7 @@ def _check_size(total: int) -> None:
 def backup_events(db: Session = Depends(get_db)):
     # Use a consistent read transaction while a camera may be inserting events.
     db.execute(text("BEGIN"))
-    archive = _Archive(format="astra-register-v1", events=[])
+    archive = _Archive(format="gatescribe-register-v1", events=[])
     history = defaultdict(list)
     for revision in db.query(EventRevision).order_by(EventRevision.id):
         history[revision.event_id].append(_Revision.model_validate(revision))
@@ -130,7 +130,7 @@ def backup_events(db: Session = Depends(get_db)):
         return StreamingResponse(
             iter(lambda: output.read(1024 * 1024), b""),
             media_type="application/zip",
-            headers={"Content-Disposition": 'attachment; filename="astra-register.zip"', "Cache-Control": "no-store"},
+            headers={"Content-Disposition": 'attachment; filename="gatescribe-register.zip"', "Cache-Control": "no-store"},
             background=BackgroundTask(output.close),
         )
     except Exception:
@@ -214,7 +214,7 @@ def restore_events(file: UploadFile = File(...), db: Session = Depends(get_db)) 
             with ZipFile(file.file) as bundle:
                 result = _merge(db, bundle, _read_manifest(bundle), created)
         except (ValueError, BadZipFile, EOFError, CompressionError, NotImplementedError) as exc:
-            raise HTTPException(400, "Invalid ASTRA register archive or snapshot.") from exc
+            raise HTTPException(400, "Invalid GateScribe AI register archive or snapshot.") from exc
         db.commit()
         return result
     except Exception:

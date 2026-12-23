@@ -31,7 +31,7 @@ export function Exports({ path, printable = false }: { path: string; printable?:
     setBusy(true);
     setError("");
     try {
-      await downloadFile(`${path}&format=${format}`, `astra.${format}`);
+      await downloadFile(`${path}&format=${format}`, `gatescribe.${format}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not export.");
     } finally {

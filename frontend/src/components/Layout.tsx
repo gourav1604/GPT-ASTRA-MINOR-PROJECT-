@@ -23,12 +23,9 @@ const system = [
 export function Wordmark() {
   return (
     <div className="wordmark">
-      <svg className="mark" viewBox="0 0 40 40" fill="currentColor" aria-hidden="true">
-        <path d="M1 35 17.2 4.3Q18 3 19.2 3h3.5L10 29.5 7.2 35ZM24.6 6.1 39 35h-8.8l-7.6-15.7-3.1 6.5h-7L22.9 5.7q.8-1.4 1.7.4Z"/>
-        <path d="M12.7 29h11.6l3 6H9.6Z"/>
-      </svg>
+      <img className="mark" src="/api/gatescribe.svg" alt="" />
       <div className="brand-text">
-        <div className="brand">ASTRA <span>AI</span></div>
+        <div className="brand">GateScribe <span>AI</span></div>
         <div className="tag">SISTec Campus</div>
       </div>
     </div>
@@ -83,7 +80,7 @@ export function Layout() {
   const title = [...monitoring, ...system].find((item) => item.path === pathname)?.label || "Dashboard";
 
   useEffect(() => {
-    document.title = `${title} · ASTRA AI`;
+    document.title = `${title} · GateScribe AI`;
     window.scrollTo(0, 0);
     setExpanded(false);
   }, [title]);
@@ -96,7 +93,7 @@ export function Layout() {
 
   return (
     <div className="shell">
-      <aside className={`sidebar ${expanded ? "expanded" : ""}`} aria-label="ASTRA navigation"
+      <aside className={`sidebar ${expanded ? "expanded" : ""}`} aria-label="GateScribe AI navigation"
         onKeyDown={(e) => { if (e.key === "Escape") setExpanded(false); }}>
         <Wordmark />
         <nav className="navset" aria-label="Monitoring">

@@ -37,7 +37,7 @@ function AppRoutes() {
 
 export function App() {
   return (
-    <div id="astra-guard-ui">
+    <div id="gatescribe-guard-ui">
       <AuthProvider>
         <BrowserRouter>
           <AppRoutes />

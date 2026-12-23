@@ -211,7 +211,7 @@ def test_mp4_session_uses_capture_time_and_saves_unobstructed_proof(test_env):
         assert image[:image.shape[1]].any()
 
 
-@pytest.mark.skipif(os.getenv("ASTRA_TEST_DEMO") != "1", reason="Requires demo MP4 and local YOLO11n weights")
+@pytest.mark.skipif(os.getenv("GATESCRIBE_TEST_DEMO", os.getenv("ASTRA_TEST_DEMO")) != "1", reason="Requires demo MP4 and local YOLO11n weights")
 def test_sistec_clip_tracks_three_entries_and_one_return(test_env):
     backend = Path(__file__).resolve().parents[1]
     detector = YOLO11BusDetector(backend / "models" / "yolo11n.pt")

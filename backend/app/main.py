@@ -66,7 +66,7 @@ handset.add_api_route("/phone", phone.phone_camera_page, methods=["GET"])
 handset.add_api_route("/api/phone/frame", phone.upload_phone_frame, methods=["POST"])
 
 app = FastAPI(
-    title="Bus Entry/Exit Time Logger API",
+    title="GateScribe AI · Bus Entry/Exit API",
     version="2.0.0",
     description="Minimal gate bus detection (YOLO11 + ByteTrack) and entry/exit time logger.",
     lifespan=lifespan,
@@ -90,6 +90,12 @@ async def sqlalchemy_exception_handler(_request: Request, exc: SQLAlchemyError):
             "error_type": exc.__class__.__name__,
         },
     )
+
+
+@app.get("/api/gatescribe.svg", include_in_schema=False)
+@handset.get("/api/gatescribe.svg", include_in_schema=False)
+def brand_mark():
+    return FileResponse(BACKEND_DIR / "app" / "gatescribe.svg", media_type="image/svg+xml")
 
 
 app.include_router(auth.router)

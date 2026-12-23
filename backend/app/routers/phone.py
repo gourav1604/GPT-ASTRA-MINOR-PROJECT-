@@ -34,7 +34,8 @@ _PHONE_PAGE_HTML = """<!doctype html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
-  <title>ASTRA AI · SISTec phone camera</title>
+  <link rel="icon" type="image/svg+xml" href="/api/gatescribe.svg" />
+  <title>GateScribe AI · SISTec phone camera</title>
   <meta name="referrer" content="no-referrer" />
   <style>
     * { box-sizing: border-box; }
@@ -132,7 +133,8 @@ _PHONE_PAGE_HTML = """<!doctype html>
 </head>
 <body>
   <div class="card">
-    <h1>ASTRA <span style="color:#ffca3d">AI</span> · SISTec</h1>
+    <h1><img src="/api/gatescribe.svg" width="30" height="30" style="vertical-align:middle" alt="" />
+      GateScribe <span style="color:#ffca3d">AI</span> · SISTec</h1>
     <p class="sub">Phone Camera Streamer · Keep the phone steady in landscape. Leave this page open while monitoring.</p>
 
     <div class="video-wrap">

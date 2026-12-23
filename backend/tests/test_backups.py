@@ -70,6 +70,14 @@ def test_backup_restores_history_and_bytes_without_overwriting_current_rows(clie
     assert client.patch(f"/api/events/{live}", headers=admin_headers, json=correction).status_code == 200
     assert _post(client, admin_headers, backup.content).json() == {"restored": 2, "skipped": 1}
     assert _post(client, admin_headers, backup.content).json() == {"restored": 0, "skipped": 3}
+    def legacy_format(members):
+        manifest = json.loads(members["events.json"])
+        assert manifest["format"] == "gatescribe-register-v1"
+        manifest["format"] = "astra-register-v1"
+        members["events.json"] = json.dumps(manifest).encode()
+
+    legacy = _rewrite(backup.content, legacy_format)
+    assert _post(client, admin_headers, legacy).json() == {"restored": 0, "skipped": 3}
     with test_env["SessionLocal"]() as db:
         assert db.query(BusEvent).count() == 3 and db.query(EventRevision).count() == 2
         assert db.get(BusEvent, live).note == "Newer local correction"

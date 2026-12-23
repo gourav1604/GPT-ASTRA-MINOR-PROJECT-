@@ -117,7 +117,7 @@ export function SettingsPage() {
           <div><h2>Register backup</h2><p className="muted">Download a ZIP archive or merge a previous backup.</p></div>
           <div className="group wrap">
             <button type="button" className="soft" disabled={busy} onClick={() => run(async () => {
-              await downloadFile("/api/events/backup", "astra-backup.zip");
+              await downloadFile("/api/events/backup", "gatescribe-backup.zip");
               return "Backup download started.";
             })}><Download />Backup ZIP</button>
             <input hidden type="file" ref={fileInput} accept=".zip" onChange={e => {
