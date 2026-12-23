@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from app.services import recorded
+from app.services.detector import YOLO11BusDetector
 from app.services.geometry import VirtualLineConfig
 from app.services.tracker import TrackedObject
 from app.services.video_processor import SingleCameraRunner
@@ -32,6 +33,22 @@ class Clip:
 
     def release(self):
         self.closed = True
+
+
+def test_replay_cache_matches_exact_frame_and_model(monkeypatch):
+    import sys
+
+    calls = []
+    monkeypatch.setitem(sys.modules, "ultralytics", SimpleNamespace(YOLO=lambda path: None))
+    monkeypatch.setattr(YOLO11BusDetector, "detect", lambda self, frame: calls.append(1) or [])
+    detector = YOLO11BusDetector(__file__)
+    frame = np.zeros((10, 20, 3), dtype=np.uint8)
+    detector.detect_recorded(frame)
+    detector.detect_recorded(frame.copy())
+    frame[0, 0, 1] = 1
+    detector.detect_recorded(frame)
+    YOLO11BusDetector(__file__).detect_recorded(frame)
+    assert len(calls) == 3
 
 
 def test_interpolation_is_preview_only():

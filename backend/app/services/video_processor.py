@@ -677,12 +677,18 @@ class SingleCameraRunner:
         with analysis:
             analysis.prime(self._cancel_ev)
             next_preview = 0.0
+            last_preview = 0.0
             for index, pts in enumerate(media_times(cap, analysis.fps)):
                 if self._cancel_ev.is_set():
                     break
                 count = index + 1
                 # Limit only the JPEG stream for high frame rate uploads.
                 if pts + 1e-6 < next_preview and count != self._total_frames:
+                    continue
+                # If rendering falls behind, skip obsolete JPEGs only. The analysis
+                # decoder still delivers every scheduled sample with its own pixels.
+                if (index and count != self._total_frames and not self._pause_ev.is_set()
+                        and clock.behind(pts, analysis.fps) and time.perf_counter() - last_preview < .12):
                     continue
                 frame = read_frame(cap, analysis.width)
                 if index == 0:
@@ -706,6 +712,7 @@ class SingleCameraRunner:
                     self._active_tracks = _tracks_to_payload(tracks, fw, fh)
                     self._frame_ready.notify_all()
                 next_preview = (int((pts + 1e-6) * 30) + 1) / 30
+                last_preview = time.perf_counter()
 
             if not self._cancel_ev.is_set():
                 if not count:

@@ -32,7 +32,7 @@ The public repository contains code only. Use **Camera Setup → Demo video → 
 
 Both built-in and uploaded videos play at recording speed. The preview follows frame timestamps and displays up to 30 FPS. A background worker analyzes the recording in order, keeping the configured sampling rate or sampling more often on low-FPS clips. Source FPS describes the file. Detection FPS describes the number of tracked samples per second of footage. Interpolated boxes are for display only. Crossings and snapshots use the original analyzed frames.
 
-The model starts warming up when the server starts. Starting immediately can take a few seconds. On a busy computer the preview can run ahead of analysis. Leave **Finishing detection** running until **Completed** to include the last crossings. Stop cancels pending analysis.
+The model starts warming up when the server starts. Starting immediately can take a few seconds. Replays can reuse predictions for up to 4,096 identical frames in memory. Each run still tracks buses and evaluates the current line independently. On a busy computer the preview can skip late frames and run ahead of analysis. Leave **Finishing detection** running until **Completed** to include the last crossings. Stop cancels pending analysis.
 
 Set **Recording start** and save the setup to reproduce an original recording time. Blank uses playback start. Pausing or running slowly does not change the timestamps, which use the video offset. Use the register date filter for historical recordings.
 

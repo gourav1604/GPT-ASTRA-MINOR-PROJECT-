@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import hashlib
 import os
+from collections import OrderedDict
 from pathlib import Path
 from typing import List
 
@@ -34,6 +36,19 @@ class YOLO11BusDetector:
 
         self.model = YOLO(str(self.weights_path))
         self.conf_threshold = conf_threshold
+        self._recorded_boxes: OrderedDict[tuple, List[DetectionBox]] = OrderedDict()
+
+    def detect_recorded(self, frame_bgr: np.ndarray) -> List[DetectionBox]:
+        """Reuse only predictions for identical inputs to this model on replays."""
+        key = (frame_bgr.shape, hashlib.sha256(frame_bgr).digest())
+        if key in self._recorded_boxes:
+            self._recorded_boxes.move_to_end(key)
+            return self._recorded_boxes[key]
+        boxes = self.detect(frame_bgr)
+        self._recorded_boxes[key] = boxes
+        if len(self._recorded_boxes) > 4096:
+            self._recorded_boxes.popitem(last=False)
+        return boxes
 
     def detect(self, frame_bgr: np.ndarray) -> List[DetectionBox]:
         results = self.model.predict(

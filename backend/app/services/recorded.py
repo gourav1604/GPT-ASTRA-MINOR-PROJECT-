@@ -135,6 +135,7 @@ class RecordedAnalysis:
 
         previous = None
         boxes = []
+        predict = getattr(self.detector, "detect_recorded", self.detector.detect)
         try:
             if not cap.isOpened():
                 raise ValueError("Unable to open recording for detection.")
@@ -150,7 +151,7 @@ class RecordedAnalysis:
                     idx, pts, frame = item
                     # Repeated frames still advance the tracker and crossing clock.
                     if previous is None or not np.array_equal(previous, frame):
-                        boxes = self.detector.detect(frame)
+                        boxes = predict(frame)
                     previous = frame
                     sample = Sample(idx, pts, frame, self.tracker.update(boxes, frame))
                     while not self.stop.is_set():
@@ -206,3 +207,6 @@ class PlaybackClock:
                 return True
             self.cancel.wait(min(remaining, .02))
         return False
+
+    def behind(self, pts: float, fps: float) -> bool:
+        return time.perf_counter() - self.start - pts > 1 / min(fps, 30)
