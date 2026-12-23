@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import secrets
 import socket
@@ -423,6 +424,7 @@ class SingleCameraRunner:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        self._frame_ready = threading.Condition(self._lock)
         self._thread: Optional[threading.Thread] = None
         self._cancel_ev = threading.Event()
         self._pause_ev = threading.Event()
@@ -535,6 +537,16 @@ class SingleCameraRunner:
                 "last_event_text": self._last_event_text,
                 "error_message": self._error_message,
             }
+
+    def wait_for_recorded_frame(
+        self, session_id: str, previous_seq: int, timeout: float = 0.25,
+    ) -> tuple[bool, int, Optional[bytes]]:
+        with self._frame_ready:
+            if self._running and self._session_id == session_id and self._frame_seq == previous_seq:
+                self._frame_ready.wait(timeout)
+            if self._session_id != session_id or self._source_type != "RECORDED_VIDEO":
+                return False, previous_seq, None
+            return self._running, self._frame_seq, self._frame_jpeg
 
     def is_running(self) -> bool:
         with self._lock:
@@ -653,6 +665,8 @@ class SingleCameraRunner:
                     self._total_frames = total_frames
 
                 frame_stride = max(1, settings.FRAME_STRIDE)
+                recorded = cfg.source_type == "RECORDED_VIDEO"
+                preview_stride = max(1, math.ceil(fps / 30))
                 max_width = max(160, int(settings.LIVE_MAX_WIDTH))
                 frame_idx = 0
                 last_render = 0.0
@@ -663,12 +677,13 @@ class SingleCameraRunner:
 
                 playback_start = last_tick
                 retries = 0
+                tracked = []
                 while not self._cancel_ev.is_set():
                     if self._pause_ev.is_set():
-                        paused_at = time.monotonic()
+                        paused_at = time.perf_counter()
                         while self._pause_ev.is_set() and not self._cancel_ev.wait(.04):
                             pass
-                        playback_start += time.monotonic() - paused_at
+                        playback_start += time.perf_counter() - paused_at
                         continue
                     ok, frame = cap.read()
                     if not ok or frame is None:
@@ -696,16 +711,29 @@ class SingleCameraRunner:
                             self._status = "RUNNING"
                             self._error_message = None
 
-                    if frame_idx % frame_stride == 0:
-                        # Media time, not CPU throughput, drives both playback and logging.
-                        media_time = frame_idx / fps
-                        if cfg.source_type == "RECORDED_VIDEO":
-                            pts = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000
-                            if np.isfinite(pts) and pts > 0:
-                                media_time = pts
+                    media_time = frame_idx / fps
+                    if recorded:
+                        pts = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000
+                        if np.isfinite(pts) and pts > 0:
+                            media_time = pts
+                        # Pace the preview at the recording's cadence, including frames
+                        # between tracker updates. Hold the current frame during a pause.
+                        while not self._cancel_ev.is_set():
+                            if self._pause_ev.is_set():
+                                paused_at = time.perf_counter()
+                                while self._pause_ev.is_set() and not self._cancel_ev.wait(.02):
+                                    pass
+                                playback_start += time.perf_counter() - paused_at
                             wait = playback_start + media_time - time.perf_counter()
-                            if wait > 0 and self._cancel_ev.wait(min(wait, 1.0)):
+                            if wait <= 0:
                                 break
+                            self._cancel_ev.wait(min(wait, .02))
+                        if self._cancel_ev.is_set():
+                            break
+
+                    sampled = frame_idx % frame_stride == 0
+                    new_events = []
+                    if sampled:
                         work_frame, tracked, new_events = _process_frame_step(
                             frame=frame,
                             detector=detector,
@@ -715,8 +743,6 @@ class SingleCameraRunner:
                             db=db,
                             max_width=max_width,
                         )
-                        fh, fw = work_frame.shape[:2]
-
                         now_tick = time.perf_counter()
                         ema_fps = _update_ema_fps(ema_fps, now_tick - last_tick)
                         last_tick = now_tick
@@ -725,25 +751,29 @@ class SingleCameraRunner:
                             flash_dir = new_events[-1].event_type
                             flash_until = now_tick + 1.5
 
-                        active_flash = flash_dir if now_tick <= flash_until else None
-
-                        if frame_idx == 0:
+                        if recorded and frame_idx == 0:
                             playback_start = now_tick
-                        if frame_idx == 0 or (now_tick - last_render) >= 0.08 or new_events:
-                            annotated = _render_frame(work_frame, tracked, line_cfg, flash_direction=active_flash)
-                            ok_enc, buf = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 82])
-                            tracks_payload = _tracks_to_payload(tracked, fw, fh)
-                            pct = (
-                                min(99.0, ((frame_idx + 1) / float(total_frames)) * 100.0)
-                                if total_frames > 0
-                                else 0.0
-                            )
-                            with self._lock:
-                                if ok_enc:
-                                    self._frame_jpeg = buf.tobytes()
-                                    self._frame_seq += 1
-                                self._processed_frames = frame_idx + 1
-                                self._progress_pct = pct
+
+                    now_tick = time.perf_counter()
+                    render_due = (frame_idx % preview_stride == 0 if recorded
+                                  else sampled and now_tick - last_render >= .08)
+                    if frame_idx == 0 or render_due or new_events:
+                        if not sampled:
+                            work_frame = resize_max_width(frame, max_width)
+                        fh, fw = work_frame.shape[:2]
+                        active_flash = flash_dir if now_tick <= flash_until else None
+                        annotated = _render_frame(work_frame, tracked, line_cfg, flash_direction=active_flash)
+                        ok_enc, buf = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 82])
+                        tracks_payload = _tracks_to_payload(tracked, fw, fh)
+                        with self._frame_ready:
+                            if ok_enc:
+                                self._frame_jpeg = buf.tobytes()
+                                self._frame_seq += 1
+                                self._frame_ready.notify_all()
+                            self._processed_frames = frame_idx + 1
+                            if total_frames:
+                                self._progress_pct = min(99.0, 100 * (frame_idx + 1) / total_frames)
+                            if sampled:
                                 self._fps = ema_fps
                                 self._suppressed_duplicates = engine.suppressed_duplicates_total
                                 self._active_tracks = tracks_payload
@@ -752,7 +782,7 @@ class SingleCameraRunner:
                                     self._last_event_type = new_events[-1].event_type
                                 if engine.last_event_text:
                                     self._last_event_text = engine.last_event_text
-                            last_render = now_tick
+                        last_render = now_tick
 
                     frame_idx += 1
 
@@ -787,6 +817,8 @@ class SingleCameraRunner:
                 self._active_tracks = []
                 self._error_message = safe_msg
         finally:
+            with self._frame_ready:
+                self._frame_ready.notify_all()
             if db is not None:
                 db.close()
 

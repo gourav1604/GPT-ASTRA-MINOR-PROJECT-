@@ -167,12 +167,14 @@ function DetectionPanel({ source, cameras, admin, refresh, offline }: {
   const eventSource = recorded ? "demo" : "live";
   const setup = `/camera?view=${viewNames[source]}`;
   const sessionId = status.session_id;
-  const stillUrl = (recorded || rtsp) && hasVideo && !offline && (video.has_frame || (recorded && !running))
+  const recordedStream = recorded && running && hasVideo && video.has_frame && sessionId && canStream
+    ? `/api/monitor/recorded-stream?session_id=${encodeURIComponent(sessionId)}&attempt=${attempt}` : null;
+  const stillUrl = !recordedStream && (recorded || rtsp) && hasVideo && !offline && (video.has_frame || (recorded && !running))
     ? `/api/monitor/frame?seq=${video.frame_seq}&retry=${attempt}` : null;
   const still = useFrame(stillUrl, stillUrl ? sessionId || video.source_label : null);
   const preview = !running && browser && admin && phone.connected;
-  const stream = canStream && (mobile || source === "WEBCAM") && (running || preview)
-    ? `${base}/stream?attempt=${attempt}&preview=${preview ? 1 : 0}` : null;
+  const stream = recordedStream ?? (canStream && (mobile || source === "WEBCAM") && (running || preview)
+    ? `${base}/stream?attempt=${attempt}&preview=${preview ? 1 : 0}` : null);
 
   useEffect(() => {
     if (!admin || !recorded || hasVideo) return;
@@ -349,7 +351,7 @@ function DetectionPanel({ source, cameras, admin, refresh, offline }: {
       <div className="am-details">
         <span>{recorded || rtsp ? hasVideo ? video.source_label : sourceNames[source] : sourceNames[source]}</span>
         {mobile && <span>{phone.connected ? "Connected" : "Not connected"}</span>}
-        <span>{status.fps.toFixed(1)} FPS</span>
+        <span>{status.fps.toFixed(1)} {recorded ? "detection FPS" : "FPS"}</span>
         <span>{status.active_tracks.length} tracked</span>
         <span>{status.suppressed_duplicates} duplicates blocked</span>
         {status.active_tracks.map((t) => <span key={t.track_id}>Bus confidence {Math.round(t.conf * 100)}%</span>)}

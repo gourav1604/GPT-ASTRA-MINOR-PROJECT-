@@ -46,6 +46,24 @@ def test_lan_service_does_not_serve_register_or_admin(test_env):
             assert phone.get(path).status_code == 404
 
 
+def test_recorded_preview_stream_requires_auth_and_stays_in_its_session(client, user_headers, monkeypatch):
+    frames = iter([(True, 2, b"first-jpeg"), (True, 2, b"first-jpeg"), (False, 3, b"last-jpeg")])
+    requests = []
+
+    def wait_for_frame(session_id, previous_seq):
+        requests.append((session_id, previous_seq))
+        return next(frames)
+
+    monkeypatch.setattr(cameras.camera_runner, "wait_for_recorded_frame", wait_for_frame)
+    url = "/api/monitor/recorded-stream?session_id=demo-test"
+    assert client.get(url).status_code == 401
+    result = client.get(url, headers=user_headers)
+    assert result.headers["content-type"].startswith("multipart/x-mixed-replace")
+    assert result.content.count(b"first-jpeg") == 1
+    assert result.content.count(b"last-jpeg") == 1
+    assert requests == [("demo-test", -1), ("demo-test", 2), ("demo-test", 2)]
+
+
 def test_legacy_events_migrate_in_place(tmp_path):
     engine = build_engine(f"sqlite:///{(tmp_path / 'legacy.db').as_posix()}")
     try:

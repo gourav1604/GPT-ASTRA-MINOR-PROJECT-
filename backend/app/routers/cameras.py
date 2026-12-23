@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import datetime
 from pathlib import Path
 
 import cv2
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile, status
+from fastapi.responses import StreamingResponse
 
 from app.config import DEMO_PATH, settings
 from app.schemas import (
@@ -402,3 +404,29 @@ def get_monitor_frame(
     if jpg is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No video frame available yet.")
     return Response(content=jpg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@router.get("/api/monitor/recorded-stream")
+async def stream_recorded_preview(
+    request: Request,
+    session_id: str,
+    _user: UserOut = Depends(require_user_or_admin),
+):
+    async def frames():
+        previous_seq = -1
+        while not await request.is_disconnected():
+            running, seq, jpeg = await asyncio.to_thread(
+                camera_runner.wait_for_recorded_frame, session_id, previous_seq,
+            )
+            if seq != previous_seq:
+                previous_seq = seq
+                if jpeg is not None:
+                    yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + jpeg + b"\r\n"
+            if not running:
+                break
+
+    return StreamingResponse(
+        frames(),
+        media_type="multipart/x-mixed-replace; boundary=frame",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
